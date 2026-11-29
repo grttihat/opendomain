@@ -5,7 +5,10 @@ import { useIdea } from "../state/IdeaContext";
 import { apiPath } from "@/lib/apiPath";
 import {
   AI_SPEED,
+  EFFECT_LABEL,
   LEVER_META,
+  type EffectKey,
+  type ProgramTarget,
   SHOCK_KIND_LABEL,
   simulateSociety,
   type AiSpeed,
@@ -20,6 +23,7 @@ import {
   GAME_YEARS,
   VALUE_LENSES,
   checkDefeat,
+  describeSociety,
   endingTitle,
   evalGoals,
   makeCtx,
@@ -92,7 +96,34 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
     </div>
   );
 }
-type SheetKind = "decide" | "crisis" | "report" | "zone" | "detail" | "menu" | null;
+type SheetKind = "decide" | "crisis" | "report" | "zone" | "detail" | "menu" | "civic" | null;
+type ViewMode = "base" | "money" | "jobs" | "mood";
+
+// 카드마다 그림 하나 — 읽지 않아도 무엇인지 알 수 있게
+const CARD_ICON: Record<string, string> = {
+  school: "🏫",
+  benefit: "🏢",
+  aitax: "🤖",
+  dividend: "🪙",
+  floor: "🛟",
+  floorDown: "✂️",
+  richtax: "💎",
+  alltax: "🧾",
+  relief: "🎁",
+  austerity: "🪢",
+  reformMarket: "🏪",
+  tightenMarket: "🔒",
+  nationalize: "🚩",
+  privatize: "🏷️",
+  rationUp: "📦",
+  rationDown: "📭",
+  openBorder: "🚪",
+  closeBorder: "🧱",
+  pensionCut: "📉",
+  pensionUp: "🏡",
+  hold: "⏸️",
+};
+const cardIcon = (c: Card) => (c.kind === "invented" ? "🧪" : c.kind === "promise" ? "📜" : CARD_ICON[c.id] ?? "🗂️");
 
 export default function SocietyGame({
   spec,
@@ -108,7 +139,7 @@ export default function SocietyGame({
   spec: SocietySpec;
   onPick: (c: Citizen, years: number) => void;
   followId?: number | null;
-  onExit?: () => void; // 다른 사회 고르기
+  onExit?: () => void; // 처음 화면(시작 고르기)으로
   onSandbox?: () => void; // 자유 실험으로
   onClose?: () => void; // 가상검증 닫기
   onInvent?: (q: { crisisTitle: string; problem: string }) => void;
@@ -132,6 +163,9 @@ export default function SocietyGame({
   const toastId = useRef(0);
   const [deck, setDeck] = useState<InventedCardData[]>([]);
   const [translating, setTranslating] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<ViewMode>("base");
+  const [societyName, setSocietyName] = useState(""); // 플레이어가 붙인 우리 사회의 이름
+  const [previewCard, setPreviewCard] = useState<{ card: Card; source: "crisis" | "yearEnd" } | null>(null);
 
   const pushToast = (icon: string, text: string) =>
     setToasts((t) => [...t, { id: ++toastId.current, icon, text }]);
@@ -233,14 +267,22 @@ export default function SocietyGame({
       }
       window.clearInterval(tick);
       setSeason(null);
-      announce(r, next.length, prevP);
+      announce(r, next.length, prevP, next);
       if (d) setDefeat(d);
       if (d || next.length >= GAME_YEARS) setPendingEnd(true);
     }, 650);
   };
 
-  const announce = (r: SocietyResult, y: number, prevP: SocietyResult["policy"][number] | undefined) => {
+  const announce = (
+    r: SocietyResult,
+    y: number,
+    prevP: SocietyResult["policy"][number] | undefined,
+    next: Levers[],
+  ) => {
     const Pn = r.policy[y - 1];
+    const was = describeSociety(next[next.length - 2] ?? spec.baseline).label;
+    const now = describeSociety(next[next.length - 1]).label;
+    if (was !== now) pushToast("🏛️", `우리 사회가 '${now}'에 가까워졌어요`);
     const hit = upcomingShock(spec, y);
     if (hit) pushToast("🌊", `${shockLine(hit)}이(가) 덮쳤어요`);
     for (const c of detectCrises(r, spec, y).filter((c) => c.level !== "omen").slice(0, 4)) {
@@ -251,6 +293,10 @@ export default function SocietyGame({
       if (Math.abs(ds) >= 3) pushToast(ds > 0 ? "📈" : "📉", `지지 ${ds > 0 ? "+" : ""}${ds}%p → ${pctS(Pn.support)}`);
       const df = (Pn.fiscalBalance - prevP.fiscalBalance) * 100;
       if (Math.abs(df) >= 1) pushToast("🏦", `금고 ${df > 0 ? "+" : ""}${df.toFixed(1)}%p`);
+    }
+    for (const pr of next.at(-1)?.programs ?? []) {
+      const n = r.programStats.find((x) => x.year === y && x.id === pr.id)?.n ?? 0;
+      pushToast(pr.emoji, `${pr.name}에 ${n}명이 참여했어요`);
     }
     if (meId !== null && r.citizens[meId]) {
       pushToast("★", `${r.citizens[meId].name}: “${voice(r.citizens[meId], y)}”`);
@@ -274,7 +320,7 @@ export default function SocietyGame({
     if (source === "crisis") {
       setResponded(true);
       setSheet(null);
-      pushToast("✅", `대응: ${card.title}`);
+      pushToast(card.kind === "invented" ? card.emoji ?? "🧪" : "✅", `대응: ${card.title}`);
     } else {
       runYear(to);
     }
@@ -331,7 +377,6 @@ export default function SocietyGame({
   const centerMarker =
     needCrisis && crisis && !crisis.cls ? "🔴" : crises.some((c) => !c.cls && c.level === "warn") ? "🟠" : null;
 
-  const deckCards = deck.map((d, i) => cardFromInvented(d, i));
   const options = yearEndOptions(spec, lv, result, shock ?? nextShock);
 
   const gauges =
@@ -359,48 +404,135 @@ export default function SocietyGame({
       : null;
 
   // --- 조각들 -------------------------------------------------------------------
-  const cardButton = (c: Card, source: "crisis" | "yearEnd") => (
-    <button
-      key={c.id}
-      type="button"
-      onClick={() => choose(c, source)}
-      className={`flex flex-col gap-0.5 rounded-2xl px-4 py-3 text-left transition-colors hover:bg-white/[0.14] ${
-        c.kind === "promise"
-          ? "bg-sky-400/10 ring-1 ring-sky-300/30"
-          : c.kind === "invented"
-            ? "bg-amber-300/10 ring-1 ring-amber-300/30"
-            : "bg-white/[0.06]"
-      }`}
-    >
-      <span className="text-[14px] text-text-primary">
-        {c.kind === "promise" && "📜 "}
-        {c.kind === "invented" && "🧪 "}
-        {c.title}
-      </span>
-      <span className="text-[12px] leading-relaxed text-text-secondary">{c.desc}</span>
-      {c.unmodeled && <span className="text-[11px] text-amber-200/80">⚠ 엔진이 아직 모르는 효과: {c.unmodeled}</span>}
-      {c.id !== "hold" && (
-        <span className="mt-1 flex flex-wrap gap-1 text-[11px]">
-          <span className="text-text-muted">1년 뒤 예상</span>
-          {(() => {
-            const fx = preview(c);
-            if (fx.length === 0) return <span className="text-text-muted">· 큰 변화 없음</span>;
-            return fx.map((x) => (
-              <span
-                key={x.k}
-                className={`rounded-full px-1.5 ${
-                  x.d * x.good > 0 ? "bg-emerald-400/15 text-emerald-300" : "bg-red-400/15 text-red-300"
-                }`}
-              >
-                {x.k} {x.d > 0 ? "+" : ""}
-                {x.d}%p
+  const cardButton = (c: Card, source: "crisis" | "yearEnd") => {
+    const fx = c.id !== "hold" ? preview(c) : [];
+    const FX_ICON: Record<string, string> = { 금고: "🏦", 지지: "😊", 실업: "💼", "물자 부족": "📦" };
+    return (
+      <div
+        key={c.id}
+        className={`flex items-stretch gap-2 rounded-2xl transition-colors ${
+          c.kind === "promise"
+            ? "bg-sky-400/10 ring-1 ring-sky-300/30"
+            : c.kind === "invented"
+              ? "bg-amber-300/10 ring-1 ring-amber-300/30"
+              : "bg-white/[0.06]"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => choose(c, source)}
+          className="flex flex-1 items-start gap-3 rounded-2xl px-3 py-3 text-left hover:bg-white/[0.08]"
+        >
+          <span className="text-[26px] leading-none">{cardIcon(c)}</span>
+          <span className="flex flex-1 flex-col gap-1">
+            <span className="text-[14px] text-text-primary">{c.title}</span>
+            <span className="line-clamp-2 text-[11px] leading-snug text-text-muted">{c.desc}</span>
+            {c.unmodeled && <span className="text-[11px] text-amber-200/80">⚠ 엔진이 모르는 효과: {c.unmodeled}</span>}
+            {c.id !== "hold" && (
+              <span className="flex flex-wrap gap-1 text-[12px]">
+                {fx.length === 0 ? (
+                  <span className="text-text-muted">큰 변화 없음</span>
+                ) : (
+                  fx.map((x) => (
+                    <span
+                      key={x.k}
+                      title={`${x.k} ${x.d > 0 ? "+" : ""}${x.d}%p`}
+                      className={`rounded-full px-1.5 ${
+                        x.d * x.good > 0 ? "bg-emerald-400/15 text-emerald-300" : "bg-red-400/15 text-red-300"
+                      }`}
+                    >
+                      {FX_ICON[x.k]}
+                      {x.d > 0 ? "↑" : "↓"}
+                      {Math.abs(x.d) >= 3 ? (x.d > 0 ? "↑" : "↓") : ""}
+                    </span>
+                  ))
+                )}
               </span>
-            ));
-          })()}
-        </span>
-      )}
-    </button>
-  );
+            )}
+          </span>
+        </button>
+        {c.id !== "hold" && (
+          <button
+            type="button"
+            onClick={() => {
+              setPreviewCard({ card: c, source });
+              setSheet(null);
+            }}
+            aria-label="마을에서 미리보기"
+            className="flex w-12 shrink-0 flex-col items-center justify-center rounded-r-2xl border-l border-white/[0.06] text-[16px] text-text-muted hover:bg-white/[0.08]"
+          >
+            👁<span className="text-[9px]">미리보기</span>
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  // 발명 카드 — 부품이 무엇인지 보여주고, 가정의 세기는 플레이어가 정한다
+  const TARGET_LABEL: Record<ProgramTarget, string> = {
+    all: "모두",
+    employed: "일하는 사람",
+    unemployed: "일자리를 잃은 사람",
+    aiRisk: "AI 대체 위험이 큰 사람",
+    poor: "가난한 사람",
+    retired: "은퇴한 사람",
+  };
+  const inventedRow = (d: InventedCardData, i: number, source: "crisis" | "yearEnd") => {
+    if (d.tier === 3) {
+      return (
+        <div key={`inv${i}`} className="flex gap-3 rounded-2xl border border-dashed border-white/15 px-3 py-3 opacity-80">
+          <span className="text-[24px] leading-none">🔬</span>
+          <span className="flex flex-col gap-1 text-[12px]">
+            <span className="text-[14px] text-text-primary">{d.title}</span>
+            <span className="text-text-muted">{d.desc}</span>
+            <span className="text-amber-200/80">아직 이 엔진으로 시험할 수 없어요{d.unmodeled ? ` — ${d.unmodeled}` : ""}</span>
+            <span className="text-text-muted">엔진 확장 후보로 남겨둘게요.</span>
+          </span>
+        </div>
+      );
+    }
+    const pr = d.program;
+    return (
+      <div key={`inv${i}`} className="flex flex-col gap-1">
+        {cardButton(cardFromInvented(d, i), source)}
+        {pr && (
+          <div className="flex flex-col gap-1 rounded-xl bg-white/[0.03] px-3 py-2 text-[11px] text-text-muted">
+            <span>
+              {d.emoji} 대상: {TARGET_LABEL[pr.target]}
+              {pr.classes?.length ? ` (${pr.classes.join(", ")})` : ""} · 참여 약 {Math.round(pr.join * 100)}% · 1인 연{" "}
+              {pr.costPer.toLocaleString()}만원
+            </span>
+            <span>
+              효과:{" "}
+              {(Object.entries(pr.effects) as [EffectKey, number][])
+                .map(([k, v]) => `${EFFECT_LABEL[k]}${v > 0 ? "↑" : "↓"}${pr.hypothesis.includes(k) ? "⚠" : ""}`)
+                .join(" · ")}
+            </span>
+            {d.tier === 2 && (
+              <span className="flex items-center gap-1">
+                <span className="text-amber-200/80">⚠ 가정의 세기</span>
+                {[
+                  { v: 0.5, l: "약" },
+                  { v: 1, l: "보통" },
+                  { v: 1.5, l: "강" },
+                ].map((o) => (
+                  <button
+                    key={o.v}
+                    type="button"
+                    onClick={() => setDeck((dk) => dk.map((x, j) => (j === i ? { ...x, strength: o.v } : x)))}
+                    className={`rounded-full px-2 py-0.5 ${d.strength === o.v ? "bg-amber-300/30 text-amber-100" : "bg-white/[0.06]"}`}
+                  >
+                    {o.l}
+                  </button>
+                ))}
+                <span>— “이 가정이 맞다면”의 결과예요</span>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const inventRow = (title: string, focus: string) =>
     onInvent ? (
@@ -422,6 +554,53 @@ export default function SocietyGame({
   );
 
   const lensInfo = VALUE_LENSES.find((l) => l.key === lens)!;
+
+  // 미리보기: 이 카드를 고른 해 vs 그냥 버틴 해 — 계층별 삶의 만족 차이로 동네를 칠한다
+  const previewTints = useMemo(() => {
+    if (!previewCard) return null;
+    const run = (l: Levers) =>
+      simulateSociety(spec, { ai, schedule: [...schedule, l], years: played + 1 });
+    const a = run(previewCard.card.apply(lv));
+    const b = run(lv);
+    const out: Record<string, string> = {};
+    for (const cl of spec.classes) {
+      const avg = (r: SocietyResult) => {
+        const g = r.citizens.filter((c) => c.cls === cl.name && (c.emigratedYear === null || c.emigratedYear > played + 1));
+        return g.reduce((s2, c) => s2 + (c.wellbeing[played] ?? 0), 0) / Math.max(1, g.length);
+      };
+      const d = avg(a) - avg(b);
+      if (Math.abs(d) < 0.003) continue;
+      const alpha = Math.min(0.5, 0.12 + Math.abs(d) * 10);
+      out[cl.name] = d > 0 ? `rgba(75,224,138,${alpha})` : `rgba(255,90,90,${alpha})`;
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewCard]);
+
+  // 보기 모드 — 돈(소득), 일자리(실업), 민심(지지-반대)
+  const modeTints = useMemo(() => {
+    if (viewMode === "base") return null;
+    const r = result ?? opening;
+    const y = r.years;
+    const out: Record<string, string> = {};
+    const incs = spec.classes.map((cl) => {
+      const g = r.citizens.filter((c) => c.cls === cl.name && (c.emigratedYear === null || c.emigratedYear > y));
+      const n = Math.max(1, g.length);
+      return {
+        name: cl.name,
+        inc: g.reduce((s2, c) => s2 + (c.income[y - 1] ?? 0), 0) / n,
+        unemp: g.filter((c) => c.unemployedYears.includes(y)).length / n,
+        mood: (g.filter((c) => c.stance[y - 1] === "support").length - g.filter((c) => c.stance[y - 1] === "oppose").length) / n,
+      };
+    });
+    const maxInc = Math.max(1, ...incs.map((x) => x.inc));
+    for (const x of incs) {
+      if (viewMode === "money") out[x.name] = `rgba(246,211,101,${0.08 + 0.5 * (x.inc / maxInc)})`;
+      else if (viewMode === "jobs") out[x.name] = `rgba(255,90,90,${Math.min(0.6, x.unemp * 2.5)})`;
+      else out[x.name] = x.mood >= 0 ? `rgba(75,224,138,${Math.min(0.55, 0.1 + x.mood)})` : `rgba(255,90,90,${Math.min(0.55, 0.1 - x.mood)})`;
+    }
+    return out;
+  }, [viewMode, result, opening, spec]);
   const villageResult = result ?? opening;
   const busy = season !== null;
 
@@ -444,11 +623,17 @@ export default function SocietyGame({
         live
         fill
         tint={season !== null ? SEASONS[season].tint : null}
-        markers={phase === "play" ? markers : null}
-        centerMarker={phase === "play" ? centerMarker : null}
+        markers={phase === "play" && !previewCard ? markers : null}
+        centerMarker={phase === "play" && !previewCard ? centerMarker : null}
+        levers={previewCard ? previewCard.card.apply(lv) : phase === "value" ? spec.baseline : lv}
+        zoneTints={previewTints ?? modeTints}
         onPick={(c) => onPick(c, villageResult.years)}
         onZoneTap={(cls) => {
-          if (phase !== "play" || busy) return;
+          if (phase !== "play" || busy || previewCard) return;
+          if (cls === "civic") {
+            setSheet("civic");
+            return;
+          }
           if (crisis && needCrisis && (crisis.cls ?? "center") === cls) {
             setSheet("crisis");
             return;
@@ -537,8 +722,43 @@ export default function SocietyGame({
         )}
       </div>
 
+      {/* 미리보기 — 마을이 초록(이득)·빨강(손해)으로 물든다 */}
+      {previewCard && (
+        <div className="safe-bottom absolute inset-x-0 bottom-0 z-20 flex flex-col gap-2 bg-gradient-to-t from-black/85 to-transparent px-3 pb-3 pt-10">
+          <p className="text-center text-[13px] text-white">
+            {cardIcon(previewCard.card)} {previewCard.card.title}을(를) 하면 —{" "}
+            <span className="text-emerald-300">초록 동네는 나아지고</span>,{" "}
+            <span className="text-red-300">빨간 동네는 힘들어져요</span>
+          </p>
+          <p className="text-center text-[11px] text-white/60">시설·동전 흐름도 바뀐 모습으로 보여요 (1년 뒤 기준)</p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewCard(null);
+                setSheet(previewCard.source === "crisis" ? "crisis" : "decide");
+              }}
+              className="flex-1 rounded-full bg-white/[0.15] py-3 text-[14px] text-white"
+            >
+              다시 고르기
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const pc = previewCard;
+                setPreviewCard(null);
+                choose(pc.card, pc.source);
+              }}
+              className="flex-1 rounded-full bg-white py-3 text-[14px] font-medium text-black"
+            >
+              이걸로 결정
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 아래: 버튼 */}
-      {phase === "play" && (
+      {phase === "play" && !previewCard && (
         <div className="safe-bottom absolute inset-x-0 bottom-0 z-20 flex items-center gap-2 bg-gradient-to-t from-black/70 to-transparent px-3 pb-3 pt-8">
           <button
             type="button"
@@ -561,6 +781,16 @@ export default function SocietyGame({
               💡
             </button>
           )}
+          <button
+            type="button"
+            onClick={() =>
+              setViewMode((m) => (m === "base" ? "money" : m === "money" ? "jobs" : m === "jobs" ? "mood" : "base"))
+            }
+            className="flex h-11 items-center justify-center rounded-full bg-black/50 px-3 text-[12px] text-white"
+            aria-label="보기 모드 바꾸기"
+          >
+            👁 {viewMode === "base" ? "보기" : viewMode === "money" ? "🪙 돈" : viewMode === "jobs" ? "💼 일자리" : "😊 민심"}
+          </button>
           {deck.length > 0 && (
             <span className="rounded-full bg-black/50 px-2 py-1 text-[11px] text-amber-200">🧪 {deck.length}</span>
           )}
@@ -620,6 +850,30 @@ export default function SocietyGame({
             </span>
             <span className="text-[24px] font-medium text-text-primary">{(defeat ?? endingTitle(goals)).title}</span>
             <span className="text-[13px] text-text-secondary">{(defeat ?? endingTitle(goals)).text}</span>
+            {(() => {
+              const d = describeSociety(lastLv);
+              return (
+                <div className="flex flex-col gap-1 rounded-2xl bg-white/[0.05] p-3 text-left">
+                  <span className="text-[12px] text-text-muted">당신이 만든 사회</span>
+                  <span className="text-[15px] text-text-primary">
+                    {societyName.trim() ? `「${societyName.trim()}」 · ` : ""}
+                    {d.label}
+                  </span>
+                  {d.types.map((t) => (
+                    <span key={t.key} className="text-[11px] text-text-muted">
+                      {t.name}: {t.desc}
+                    </span>
+                  ))}
+                  {d.novel && <span className="text-[11px] text-amber-200/80">역사에 없던 조합이에요. 이름을 붙여주세요.</span>}
+                  <input
+                    value={societyName}
+                    onChange={(e) => setSocietyName(e.target.value.slice(0, 20))}
+                    placeholder="이 사회에 이름 붙이기"
+                    className="mt-1 rounded-xl bg-black/50 px-3 py-2 text-[13px] text-text-primary placeholder:text-text-muted focus:outline-none"
+                  />
+                </div>
+              );
+            })()}
             <div className="my-1 flex flex-col gap-1 text-left">
               {goals.map((g) => (
                 <div key={g.key} className="flex items-baseline justify-between gap-2 text-[13px]">
@@ -651,7 +905,7 @@ export default function SocietyGame({
                   onClick={onExit}
                   className="flex-1 rounded-full bg-white/[0.1] py-3 text-[14px] text-text-secondary"
                 >
-                  다른 사회
+                  처음 화면
                 </button>
               )}
             </div>
@@ -664,7 +918,7 @@ export default function SocietyGame({
         <Sheet onClose={closeSheet} title={played === 0 ? "첫 결정 — 어떤 방향으로 시작할까요?" : `${year}년차를 어떤 방향으로?`}>
           <p className="text-[11px] text-text-muted">고르면 바로 1년이 흘러가요.</p>
           {options.map((c) => cardButton(c, "yearEnd"))}
-          {deckCards.map((c) => cardButton(c, "yearEnd"))}
+          {deck.map((d, i) => inventedRow(d, i, "yearEnd"))}
           {inventRow(`${played}년차 방향`, generalFocus().focus)}
         </Sheet>
       )}
@@ -673,7 +927,7 @@ export default function SocietyGame({
         <Sheet onClose={closeSheet} title={`🔴 ${crisis.title}`}>
           <p className="text-[12px] text-red-200/80">원인: {crisis.cause}</p>
           {crisis.options.map((id) => (BASIC[id] ? cardButton(BASIC[id], "crisis") : null))}
-          {deckCards.map((c) => cardButton(c, "crisis"))}
+          {deck.map((d, i) => inventedRow(d, i, "crisis"))}
           {inventRow(crisis.title, `${crisis.title}: ${crisis.cause}.`)}
         </Sheet>
       )}
@@ -693,6 +947,9 @@ export default function SocietyGame({
               {PB[GAME_YEARS - 1].shortage > 0.05 && `, 물자 부족 ${pctS(PB[GAME_YEARS - 1].shortage)}`}.
             </p>
           )}
+          <p className="text-[13px] text-text-secondary">
+            🏛️ 지금 우리 사회는 <span className="text-text-primary">{describeSociety(lv).label}</span>에 가까워요.
+          </p>
           <p className="text-[12px] text-text-muted">다가오는 일</p>
           <ul className="flex flex-col gap-1 text-[12px] text-text-secondary">
             {spec.shocks
@@ -867,11 +1124,46 @@ export default function SocietyGame({
         </Sheet>
       )}
 
+      {sheet === "civic" && (
+        <Sheet onClose={closeSheet} title="🏛️ 마을에 보이는 제도">
+          <p className="text-[11px] text-text-muted">레버는 숫자가 아니라 마을의 모습이에요. 클수록 건물이 커지고 ●가 늘어요.</p>
+          {(() => {
+            const pip = (v: number, a: number, b: number, c: number) => {
+              const n = v >= c ? 3 : v >= b ? 2 : v >= a ? 1 : 0;
+              return "●".repeat(n) + "○".repeat(3 - n);
+            };
+            const rows: [string, string, string][] = [
+              ["🏫", `직업학교 ${pip(lv.reskill, 0.2, 0.8, 1.6)}`, "일자리를 잃은 사람이 새 일을 배워요. 클수록 다시 일하기 쉬워요."],
+              ["🏢", `고용센터 ${pip(lv.unemployBenefit, 20, 50, 75)}`, "일자리를 잃으면 2년 동안 예전 월급의 일부를 받아요."],
+              ["🏡", `경로당 ${pip(lv.pension, 15, 35, 55)}`, "은퇴한 사람의 연금이에요."],
+              ["📦", `배급소 ${pip(lv.ration, 1, 40, 90)}`, "현금 대신 물건으로 나눠줘요. 생산이 못 따라가면 줄이 생겨요."],
+              ["🤖", "AI 공장", "사람 대신 AI가 일해서 번 돈은 공장 주인(자본)에게 가요."],
+              ["🟡", `세금 흐름 ${pip(lv.taxRate, 10, 20, 30)}`, "동네에서 시청으로 가는 노란 동전이에요."],
+              ["🟢", `기본소득 ${pip(lv.basicIncome, 1, 40, 90)}`, "시청에서 모든 동네로 가는 초록 동전이에요."],
+              ["🔵", `안전망 ${pip(lv.minLiving, 40, 80, 130)}`, "가장 어려운 동네로 가는 파란 동전과 바닥의 그물이에요."],
+              ["🟣", `AI세 ${pip(lv.aiTax, 1, 20, 40)}`, "AI 공장에서 시청으로 가는 보라 동전이에요."],
+              ["🧱", `출구 성벽 ${pip(lv.exitBarrier, 40, 65, 85)}`, "높을수록 나라를 떠나기 어려워요."],
+              ["🚩", `국유화 깃발 ${pip(lv.stateOwnership, 15, 40, 70)}`, "기업 이익 중 국가가 가져가는 몫이에요."],
+              ["🏪", `가판대 ${pip(lv.marketFreedom, 30, 60, 85)}`, "시장 자유. 많을수록 창업과 거래가 자유로워요."],
+            ];
+            return rows.map(([icon, name, desc]) => (
+              <div key={name} className="flex gap-3 text-[12px]">
+                <span className="w-6 shrink-0 text-center text-[16px]">{icon}</span>
+                <span className="flex flex-col">
+                  <span className="text-text-primary">{name}</span>
+                  <span className="text-text-muted">{desc}</span>
+                </span>
+              </div>
+            ));
+          })()}
+        </Sheet>
+      )}
+
       {sheet === "menu" && (
         <Sheet onClose={closeSheet} title="메뉴">
           {onExit && (
             <button type="button" onClick={onExit} className="rounded-2xl bg-white/[0.06] px-4 py-3 text-left text-[14px] text-text-primary">
-              🗺️ 다른 사회 고르기
+              🏠 처음 화면으로
             </button>
           )}
           {onSandbox && (

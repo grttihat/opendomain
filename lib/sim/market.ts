@@ -4,7 +4,23 @@
 // 실제 NPC 행동은 여기 규칙으로 계산한다. 같은 spec + seed면 항상 같은
 // 결과가 나오므로 가격·작동 신뢰도 등 변형을 공정하게 비교할 수 있다.
 
-export type Need = { key: string; label: string };
+export type Need = {
+  key: string;
+  label: string;
+  voice?: string; // 이 욕구가 안 채워질 때 고객이 하는 말 (말풍선, 짧은 구어체)
+  praise?: string; // 이 욕구가 채워져서 산 고객이 하는 말
+};
+
+// 말풍선 = 사고확장의 facet. 고객이 망설이거나 그만둔 가장 큰 이유(막힌 니즈)와
+// 산 이유(채워진 니즈)를 니즈 단위로 모으면 "니즈 카드"가 된다.
+export type NeedCard = {
+  key: string; // "need:<key>" | "price" | "budget" | "unaware" | "broken"
+  kind: "blocked" | "met";
+  label: string;
+  voice: string;
+  count: number;
+  segments: { name: string; count: number }[];
+};
 
 export type Segment = {
   name: string;
@@ -60,9 +76,13 @@ export type Npc = {
   bestAltName: string;
   bestAltScore: number;
   pricePenalty: number;
+  worked: boolean | null; // 써 봤을 때 제품이 제대로 작동했나
+  blocked: string | null; // 막힌 니즈 키 — 안 샀거나 그만둔 가장 큰 이유
+  met: string | null; // 채워진 니즈 키 — 산 이유
 };
 
 export type SimEvent = { week: number; npcId: number; text: string };
+export type Voice = { week: number; npcId: number; key: string; text: string };
 
 export type SimResult = {
   weeks: number;
@@ -76,6 +96,8 @@ export type SimResult = {
   reasons: { reason: Reason; count: number }[];
   events: SimEvent[];
   npcs: Npc[];
+  voices: Voice[]; // 주차별 말풍선 (마을)
+  needCards: NeedCard[]; // 막힌 니즈 → 채워진 니즈 순, 많은 순
 };
 
 // --- deterministic RNG (mulberry32) -----------------------------------------
@@ -100,7 +122,13 @@ export function normalizeSpec(raw: unknown): MarketSpec {
   const r = (raw ?? {}) as Partial<MarketSpec>;
   const needs = (Array.isArray(r.needs) ? r.needs : [])
     .filter((n): n is Need => Boolean(n && n.key && n.label))
-    .slice(0, 6);
+    .slice(0, 6)
+    .map((n) => ({
+      key: String(n.key),
+      label: String(n.label),
+      voice: n.voice ? String(n.voice).slice(0, 24) : `${n.label}이 아쉬워`,
+      praise: n.praise ? String(n.praise).slice(0, 24) : `${n.label} 좋아!`,
+    }));
   if (needs.length === 0) throw new Error("시장 설정에 욕구(needs)가 없습니다");
   const keys = needs.map((n) => n.key);
   const fixMap = (m: unknown) => {
@@ -206,6 +234,9 @@ export function simulate(
         bestAltName: "",
         bestAltScore: 0,
         pricePenalty: 0,
+        worked: null,
+        blocked: null,
+        met: null,
       });
     }
   }
@@ -228,6 +259,50 @@ export function simulate(
     }
     npc.bestAltScore = best;
   }
+  const altByName = new Map(spec.alternatives.map((a) => [a.name, a]));
+  // 니즈별 아쉬움 = 중요도 × (제품이 못 채우는 정도 + 지금 쓰는 방식보다 못한 정도)
+  const gapOf = (npc: Npc) => {
+    const alt = altByName.get(npc.bestAltName);
+    let bestKey: string | null = null;
+    let bestGap = 0;
+    for (const n of spec.needs) {
+      const b = spec.product.benefits[n.key] ?? 0;
+      const a = alt?.benefits[n.key] ?? 0;
+      const g = (npc.weights[n.key] ?? 0) * ((1 - b) * 0.6 + Math.max(0, a - b));
+      if (g > bestGap) {
+        bestGap = g;
+        bestKey = `need:${n.key}`;
+      }
+    }
+    // 가격 부담이 니즈 아쉬움보다 크면 가격이 이유
+    if (npc.pricePenalty * 1.2 > bestGap) return "price";
+    return bestKey ?? "price";
+  };
+  const metOf = (npc: Npc) => {
+    let bestKey: string | null = null;
+    let best = 0;
+    for (const n of spec.needs) {
+      const v = (npc.weights[n.key] ?? 0) * (spec.product.benefits[n.key] ?? 0);
+      if (v > best) {
+        best = v;
+        bestKey = `need:${n.key}`;
+      }
+    }
+    return bestKey;
+  };
+  const needByKey = new Map(spec.needs.map((n) => [`need:${n.key}`, n]));
+  const voiceOf = (key: string, kind: "blocked" | "met") => {
+    const n = needByKey.get(key);
+    if (n) return kind === "met" ? n.praise! : n.voice!;
+    if (key === "price") return "좀 비싸…";
+    if (key === "budget") return "그 돈은 없어";
+    if (key === "unaware") return "그런 게 있어?";
+    if (key === "broken") return "광고랑 달라…";
+    return "글쎄…";
+  };
+  const voices: Voice[] = [];
+  // 말풍선 표본은 별도 난수 — 시뮬레이션 결과(구매·이탈)를 바꾸지 않게
+  const vrand = rng((opts.seed ?? 42) + 7);
 
   const events: SimEvent[] = [];
   const pushEvent = (week: number, npc: Npc, text: string) => {
@@ -315,6 +390,7 @@ export function simulate(
     for (const npc of npcs) {
       if (npc.boughtWeek === null || npc.boughtWeek !== w - 1 || npc.satisfaction !== null) continue;
       const works = rand() < spec.product.reliability;
+      npc.worked = works;
       const realized = works
         ? npc.productScore * (0.85 + rand() * 0.3)
         : npc.productScore * (0.2 + rand() * 0.3);
@@ -335,6 +411,25 @@ export function simulate(
       }
     }
 
+    // 4) 말풍선 — 이번 주 망설인 사람·그만둔 사람·쓰는 사람 중 몇 명이 속마음을 말한다
+    {
+      let said = 0;
+      for (const npc of npcs) {
+        if (said >= 6) break;
+        if (vrand() > 0.08) continue;
+        let key: string | null = null;
+        let kind: "blocked" | "met" = "blocked";
+        if (npc.churnedWeek === w) key = npc.worked === false ? "broken" : gapOf(npc);
+        else if (npc.boughtWeek !== null && npc.churnedWeek === null && npc.satisfaction !== null) {
+          key = metOf(npc);
+          kind = "met";
+        } else if (npc.aware && npc.boughtWeek === null) key = npc.reason === "예산 초과" ? "budget" : gapOf(npc);
+        if (!key) continue;
+        voices.push({ week: w, npcId: npc.id, key, text: voiceOf(key, kind) });
+        said++;
+      }
+    }
+
     const owners = npcs.filter((n) => n.boughtWeek !== null).length;
     const active = npcs.filter((n) => n.boughtWeek !== null && n.churnedWeek === null).length;
     weekly.push({ week: w, owners, active });
@@ -342,7 +437,58 @@ export function simulate(
 
   for (const npc of npcs) {
     if (npc.boughtWeek === null && !npc.aware) npc.reason = "몰라서";
+    // 최종 속마음
+    if (npc.boughtWeek === null) {
+      npc.blocked = !npc.aware ? "unaware" : npc.reason === "예산 초과" ? "budget" : gapOf(npc);
+    } else if (npc.churnedWeek !== null) {
+      npc.blocked = npc.worked === false ? "broken" : gapOf(npc);
+    } else {
+      npc.met = metOf(npc);
+    }
   }
+
+  // 니즈 카드 — "몰라서"는 니즈가 아니라 알림 문제라 맨 뒤로
+  const cardMap = new Map<string, NeedCard>();
+  const LABEL: Record<string, string> = {
+    price: "가격 부담",
+    budget: "예산 밖",
+    unaware: "아직 모름",
+    broken: "약속과 다른 성능",
+  };
+  for (const npc of npcs) {
+    const entries: [string | null, "blocked" | "met"][] = [
+      [npc.blocked, "blocked"],
+      [npc.met, "met"],
+    ];
+    for (const [key, kind] of entries) {
+      if (!key) continue;
+      const id = `${kind}:${key}`;
+      let c = cardMap.get(id);
+      if (!c) {
+        c = {
+          key,
+          kind,
+          label: needByKey.get(key)?.label ?? LABEL[key] ?? key,
+          voice: voiceOf(key, kind),
+          count: 0,
+          segments: [],
+        };
+        cardMap.set(id, c);
+      }
+      c.count++;
+      const seg = c.segments.find((x) => x.name === npc.segment);
+      if (seg) seg.count++;
+      else c.segments.push({ name: npc.segment, count: 1 });
+    }
+  }
+  const needCards = Array.from(cardMap.values())
+    .map((c) => ({ ...c, segments: c.segments.sort((a, b) => b.count - a.count) }))
+    .sort(
+      (a, b) =>
+        (a.kind === b.kind ? 0 : a.kind === "blocked" ? -1 : 1) ||
+        (a.key === "unaware" ? 1 : 0) - (b.key === "unaware" ? 1 : 0) ||
+        b.count - a.count,
+    );
 
   const reasonCounts = new Map<Reason, number>();
   for (const npc of npcs) {
@@ -372,5 +518,7 @@ export function simulate(
       .sort((a, b) => b.count - a.count),
     events: events.sort((a, b) => a.week - b.week),
     npcs,
+    voices,
+    needCards,
   };
 }

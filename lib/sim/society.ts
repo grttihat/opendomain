@@ -20,10 +20,62 @@ export type Levers = {
   exitBarrier: number; // 출국·이민 장벽 % (0~100, 높을수록 떠나기 어려움)
   marketFreedom: number; // 시장 자유: 창업·가격·거래의 자유 % (0~100)
   pension: number; // 연금: 은퇴 전 임금의 몇 % (0~80)
+  programs?: Program[]; // 사고확장으로 발명한 제도 — 부품 조합으로 실행된다
 };
 
+// --- 부품 엔진 — 발명한 제도를 엔진이 아는 부품의 조합으로 실행한다 ---------------
+// 대상(누구에게) · 참여(왜 오나) · 비용(돈은 어디서) · 효과(NPC의 무엇이 바뀌나).
+// 엔진이 검증할 수 없는 효과는 hypothesis로 표시하고, 크기는 플레이어가 정한다.
+export type ProgramTarget = "all" | "employed" | "unemployed" | "aiRisk" | "poor" | "retired";
+export type EffectKey =
+  | "income" // 참여자에게 주는 돈, 연 만원
+  | "reemploy" // 실직 참여자의 재취업 확률 +
+  | "effort" // 일하는 강도 +
+  | "startup" // 창업 확률 배수 +
+  | "stay" // 떠나려는 마음 −
+  | "honesty" // 탈세 확률 −
+  | "belonging" // 소속감 (삶의 만족 +)
+  | "meaning"; // 의미 (삶의 만족 +)
+export type Program = {
+  id: string;
+  name: string;
+  emoji: string;
+  target: ProgramTarget;
+  classes?: string[]; // 특정 계층만 (없으면 전체)
+  join: number; // 기본 참여율 0~1
+  joinValue?: ValueKey; // 이 가치를 중시하는 사람일수록 더 참여
+  costPer: number; // 참여자 1인당 연 비용 (만원, 금고에서)
+  effects: Partial<Record<EffectKey, number>>;
+  hypothesis: EffectKey[]; // 엔진이 검증 못 하는 효과
+  strength: number; // 가정 효과의 세기 배수 (0.5 약 · 1 보통 · 1.5 강)
+};
+export const EFFECT_LABEL: Record<EffectKey, string> = {
+  income: "소득 지원",
+  reemploy: "재취업",
+  effort: "일할 의욕",
+  startup: "창업",
+  stay: "머물고 싶은 마음",
+  honesty: "정직",
+  belonging: "소속감",
+  meaning: "삶의 의미",
+};
+// 한 제도가 낼 수 있는 효과의 상한 — 마법 카드 방지
+export const EFFECT_CAP: Record<EffectKey, number> = {
+  income: 600,
+  reemploy: 0.3,
+  effort: 0.1,
+  startup: 1,
+  stay: 0.05,
+  honesty: 0.5,
+  belonging: 0.06,
+  meaning: 0.06,
+};
+
+// 숫자 레버의 키 (발명 제도 목록 programs는 제외)
+export type LeverKey = Exclude<keyof Levers, "programs">;
+
 export type LeverMeta = {
-  key: keyof Levers;
+  key: LeverKey;
   label: string;
   min: number;
   max: number;
@@ -134,7 +186,7 @@ export type SocietySpec = {
   classes: SocialClass[];
   baseline: Levers; // 현재 사회
   policy: Levers; // 새 제도
-  leverNotes: Partial<Record<keyof Levers, string>>; // 새 제도를 왜 이 값으로 옮겼는지
+  leverNotes: Partial<Record<LeverKey, string>>; // 새 제도를 왜 이 값으로 옮겼는지
   shocks: Shock[]; // 다가오는 충격 (연도순)
   agingRate: number; // 해마다 일하는 사람 중 은퇴하는 비율 (0~0.05)
 };
@@ -161,6 +213,7 @@ export type Citizen = {
   aiDisplacedYears: number[]; // AI 때문에 일자리를 잃은 해
   reemployedYears: number[];
   trappedYears: number[]; // 근로소득이 최저생활 보장선에 갇혀 일할 동기를 잃은 해
+  programs: { year: number; id: string }[]; // 참여한 발명 제도
 };
 
 export type YearStat = {
@@ -201,6 +254,7 @@ export type SocietyResult = {
     unemployment: number; // 마지막 해, 새 제도
   }[];
   events: SocietyEvent[];
+  programStats: { year: number; id: string; n: number }[]; // 발명 제도별 참여자 수
 };
 
 // 이 사회에 고정된 조건 (레버로 노출하지 않음)
@@ -332,6 +386,8 @@ type WorldOut = {
   reemployed: number[][];
   trapped: number[][];
   retiredAt: (number | null)[]; // 은퇴한 해 — 그 뒤로는 은퇴 직후의 삶이 비교 기준
+  joined: { year: number; id: string }[][];
+  programStats: { year: number; id: string; n: number }[];
   essentialRatio: number;
 };
 
@@ -377,6 +433,8 @@ function runWorld(
   const reemployed: number[][] = ps.map(() => []);
   const trapped: number[][] = ps.map(() => []);
   const retiredAt: (number | null)[] = ps.map(() => null);
+  const joined: { year: number; id: string }[][] = ps.map(() => []);
+  const programStats: { year: number; id: string; n: number }[] = [];
   let emigrants = 0;
   let essentialR = essentialRatio ?? 0;
   let ref = refWb;
@@ -388,6 +446,36 @@ function runWorld(
     const floor = lv.minLiving * 12;
     const repl = lv.unemployBenefit / 100;
     let aiDisplacedN = 0;
+    // 발명한 제도: 올해 누가 참여하나 (대상·가치관·운)
+    const progs = lv.programs ?? [];
+    const fx = (pr: Program, k: EffectKey) =>
+      Math.max(-EFFECT_CAP[k], Math.min(EFFECT_CAP[k], (pr.effects[k] ?? 0) * (pr.hypothesis.includes(k) ? pr.strength : 1)));
+    const joinedNow: number[][] = ps.map(() => []); // person → 참여한 제도 index
+    const progCount: number[] = progs.map(() => 0);
+    if (progs.length > 0) {
+      const medBase = [...ps.filter((p) => !p.gone).map((p) => p.base)].sort((a, b) => a - b);
+      const poorLine = (medBase[Math.floor(medBase.length / 2)] ?? 1) * 0.6;
+      ps.forEach((p, i) => {
+        if (p.gone) return;
+        progs.forEach((pr, k) => {
+          if (pr.classes && pr.classes.length > 0 && !pr.classes.includes(p.cls.name)) return;
+          const ok =
+            pr.target === "all" ||
+            (pr.target === "employed" && p.employed) ||
+            (pr.target === "unemployed" && !p.employed && !p.retired) ||
+            (pr.target === "aiRisk" && p.aiExposure >= 0.5 && !p.retired) ||
+            (pr.target === "poor" && p.base < poorLine) ||
+            (pr.target === "retired" && p.retired);
+          if (!ok) return;
+          const pull = pr.joinValue ? 0.5 + p.values[pr.joinValue] : 1;
+          if (luck(i, y, 30 + k) < Math.min(1, pr.join * pull)) {
+            joinedNow[i].push(k);
+            progCount[k]++;
+          }
+        });
+      });
+    }
+    const pfx = (i: number, k: EffectKey) => joinedNow[i].reduce((a, pk) => a + fx(progs[pk], k), 0);
     const mkt = lv.marketFreedom / 100;
     const own = lv.stateOwnership / 100;
     const exitB = lv.exitBarrier / 100;
@@ -416,7 +504,7 @@ function runWorld(
         continue;
       }
       if (!p.employed) {
-        if (luck(i, y, 1) < reemployP(p)) {
+        if (luck(i, y, 1) < reemployP(p) + pfx(i, "reemploy")) {
           p.employed = true;
           p.unempYears = 0;
           // 다시 일해도 대개 예전보다 낮은 임금에서 시작한다
@@ -486,14 +574,17 @@ function runWorld(
       if (p.employed && trapRatio > 0.15) trapped[i].push(y);
       const effort = p.employed
         ? clamp(
-            0.85 + 0.3 * (keep - 0.75) - 0.03 * (BI / median) - 0.3 * trapRatio + (luck(i, y, 4) * 2 - 1) * 0.05,
+            0.85 + 0.3 * (keep - 0.75) - 0.03 * (BI / median) - 0.3 * trapRatio + pfx(i, "effort") + (luck(i, y, 4) * 2 - 1) * 0.05,
             0.5,
             1.1,
           )
         : 0;
 
       // 창업: 성향 × 창업 환경 × 이익을 가져갈 수 있는 정도
-      if (p.employed && luck(i, y, 5) < p.entrepreneurship * 0.06 * (0.3 + mkt) * (0.4 + keep) * (1 - 0.8 * own)) {
+      if (
+        p.employed &&
+        luck(i, y, 5) < p.entrepreneurship * 0.06 * (0.3 + mkt) * (0.4 + keep) * (1 - 0.8 * own) * (1 + pfx(i, "startup"))
+      ) {
         startups++;
         founded[i].push(y);
         if (luck(i, y, 6) < 0.35 + 0.15 * mkt) {
@@ -519,7 +610,8 @@ function runWorld(
       const rate = tax / Math.max(1, taxable);
       // 탈세: 세 부담이 크고, 단속이 약하고, 정직하지 않을수록. 물자가 부족하면 암시장이 커진다
       const pEvade =
-        (1 - p.honesty) * (1 - ENFORCEMENT) * Math.max(0, rate - 0.15) * 2.5 + (1 - p.honesty) * shortage * 0.3;
+        ((1 - p.honesty) * (1 - ENFORCEMENT) * Math.max(0, rate - 0.15) * 2.5 + (1 - p.honesty) * shortage * 0.3) *
+        Math.max(0, 1 - pfx(i, "honesty"));
       if (luck(i, y, 7) < pEvade) {
         evaders++;
         evaded[i].push(y);
@@ -547,10 +639,18 @@ function runWorld(
         topUps += floor - d;
         d = floor;
       }
-      disp[i] = d + delivered; // 배급은 현물이지만 생활에 보탬이 된다
+      disp[i] = d + delivered + pfx(i, "income"); // 배급·제도 지원도 생활에 보탬이 된다
     }
+    // 발명한 제도의 비용: 참여자 1인당 비용 + 나눠준 돈
+    const programCost = progs.reduce((a, pr, k) => a + progCount[k] * (pr.costPer + fx(pr, "income")), 0);
     const transfers =
-      BI * alive.length + benefits + pensions + topUps + totalGross * (lv.reskill / 100) + rationV * alive.length;
+      BI * alive.length +
+      benefits +
+      pensions +
+      topUps +
+      totalGross * (lv.reskill / 100) +
+      rationV * alive.length +
+      programCost;
     const serviceFunds = revenue - transfers;
     if (essentialRatio === null && y === 1) {
       essentialR = clamp(serviceFunds / Math.max(1, totalGross), 0.02, 0.4);
@@ -599,6 +699,7 @@ function runWorld(
       // 실직은 소득 손실과 별개로 삶의 만족을 크게 깎는다 (실증 연구에서 일관됨)
       if (!p.employed && !p.retired) wb -= 0.08;
       wb -= 0.1 * shortage; // 줄 서기, 빈 진열대
+      wb += pfx(i, "belonging") + pfx(i, "meaning"); // 함께하고, 의미 있는 일을 한다는 느낌
       wbRow[i] = clamp(wb, 0, 1);
     }
 
@@ -623,7 +724,8 @@ function runWorld(
     for (const i of alive) if (retiredAt[i] === y) (ref = ref.slice())[i] = wbRow[i];
     for (const i of alive) {
       const p = ps[i];
-      const push = Math.max(0, (ref[i] ?? wbRow[i]) - wbRow[i]) + 0.5 * Math.max(0, effTax[i] - 0.4);
+      const push =
+        Math.max(0, (ref[i] ?? wbRow[i]) - wbRow[i]) + 0.5 * Math.max(0, effTax[i] - 0.4) - pfx(i, "stay");
       if (push > 0.04 && luck(i, y, 10) < p.mobility * (1 - exitB) * (push - 0.02) * 0.6) {
         p.gone = true;
         gone[i] = y;
@@ -652,8 +754,10 @@ function runWorld(
     });
     disposable.push(disp);
     wellbeing.push(wbRow);
+    joinedNow.forEach((ks, i) => ks.forEach((k) => joined[i].push({ year: y, id: progs[k].id })));
+    progs.forEach((pr, k) => programStats.push({ year: y, id: pr.id, n: progCount[k] }));
   }
-  return { stats, disposable, wellbeing, gone, founded, evaded, unemployed, aiDisplaced, reemployed, trapped, retiredAt, essentialRatio: essentialR };
+  return { stats, disposable, wellbeing, gone, founded, evaded, unemployed, aiDisplaced, reemployed, trapped, retiredAt, joined, programStats, essentialRatio: essentialR };
 }
 
 // 정부 평가 — 평행세계("다른 제도였다면")를 모른다. 시민이 실제로 아는 것만 쓴다:
@@ -806,6 +910,7 @@ export function simulateSociety(
     aiDisplacedYears: pol.aiDisplaced[i],
     reemployedYears: pol.reemployed[i],
     trappedYears: pol.trapped[i],
+    programs: pol.joined[i],
   }));
 
   // 지지/반대 — judge()가 시민이 볼 수 있는 것만으로 정한다
@@ -950,5 +1055,6 @@ export function simulateSociety(
     baseline: base.stats,
     byClass,
     events,
+    programStats: pol.programStats,
   };
 }

@@ -10,6 +10,7 @@ import {
   type AiSpeed,
   simulateSociety,
   type Citizen,
+  type LeverKey,
   type Levers,
   type SocietySpec,
   type ValueKey,
@@ -56,6 +57,7 @@ export default function SocietyPanel({
   const [mode, setMode] = useState<"game" | "sandbox">("game");
   const [followId, setFollowId] = useState<number | null>(null); // 게임에서 따라가는 주민
   const [customOpen, setCustomOpen] = useState(false);
+  const jump = SCENARIOS.find((sc) => sc.id === "korea2027");
   const startScenario = (next: SocietySpec) => {
     setSpec(next);
     setOverrides({});
@@ -105,43 +107,60 @@ export default function SocietyPanel({
     <>
       <div className="flex-1 overflow-y-auto px-4 pb-10">
         <div className="mx-auto flex max-w-[560px] flex-col gap-3">
-          {/* 시작 사회 고르기 — 고르면 바로 취임 첫날 마을로 */}
+          {/* 시작 — 🌱 처음부터 / ⏩ 자본주의로 점프. 다른 사회(계획경제·복지국가 등)는
+              출발점이 아니라 플레이하다 거쳐 가거나 도착하는 곳이다 (엔진엔 남아 있음). */}
           {!spec && (
             <>
               <div className="px-1 pt-1">
-                <p className="text-[20px] font-medium text-text-primary">어떤 사회에서 시작할까요?</p>
-                <p className="text-[13px] text-text-secondary">고르면 바로 취임 첫날이에요.</p>
+                <p className="text-[20px] font-medium text-text-primary">어디서 시작할까요?</p>
+                <p className="text-[13px] text-text-secondary">
+                  어떤 사회로 갈지는 당신이 발명하는 제도가 정해요.
+                </p>
               </div>
-              {SCENARIOS.map((sc) => (
+
+              <div className="flex gap-3 rounded-[24px] bg-white/[0.04] p-4 text-left opacity-70">
+                <span className="text-[34px] leading-none">🌱</span>
+                <span className="flex flex-1 flex-col gap-1">
+                  <span className="flex items-center gap-2">
+                    <span className="text-[16px] font-medium text-text-primary">처음부터</span>
+                    <span className="rounded-full bg-white/[0.1] px-2 py-0.5 text-[11px] text-text-muted">준비 중</span>
+                  </span>
+                  <span className="text-[13px] leading-relaxed text-text-secondary">
+                    처지가 다른 사람들이 빈 섬에 도착해요. 아직 아무 제도도 없어요. 나눔·소유·법·돈을 하나씩 발명하며
+                    사회를 키워요.
+                  </span>
+                </span>
+              </div>
+
+              {jump && (
                 <button
-                  key={sc.id}
                   type="button"
-                  onClick={() => startScenario(sc.spec)}
-                  className="flex gap-3 rounded-[24px] bg-white/[0.06] p-4 text-left transition-colors hover:bg-white/[0.12]"
+                  onClick={() => startScenario(jump.spec)}
+                  className="flex gap-3 rounded-[24px] bg-white/[0.08] p-4 text-left ring-1 ring-white/15 transition-colors hover:bg-white/[0.14]"
                 >
-                  <span className="text-[30px] leading-none">{sc.emoji}</span>
-                  <span className="flex flex-col gap-1">
-                    <span className="text-[15px] font-medium text-text-primary">{sc.title}</span>
-                    <span className="text-[12px] leading-relaxed text-text-secondary">{sc.blurb}</span>
-                    <span className="text-[12px] text-red-300/90">다가오는 일: {sc.threat}</span>
+                  <span className="text-[34px] leading-none">⏩</span>
+                  <span className="flex flex-1 flex-col gap-1">
+                    <span className="text-[16px] font-medium text-text-primary">자본주의로 점프</span>
+                    <span className="text-[13px] leading-relaxed text-text-secondary">
+                      2027년의 현대 자본주의 사회에서 바로 시작해요. 시장경제에 복지는 얇고, 사무직이 많아요.
+                    </span>
+                    <span className="text-[12px] text-red-300/90">다가오는 일: {jump.threat}</span>
                   </span>
                 </button>
-              ))}
+              )}
+
               <button
                 type="button"
                 onClick={() => setCustomOpen((v) => !v)}
-                className="flex gap-3 rounded-[24px] border border-dashed border-white/20 p-4 text-left hover:bg-white/[0.06]"
+                className="self-center px-2 py-1 text-[12px] text-text-muted hover:text-text-primary"
               >
-                <span className="text-[30px] leading-none">✏️</span>
-                <span className="flex flex-col gap-1">
-                  <span className="text-[15px] font-medium text-text-primary">직접 만들기</span>
-                  <span className="text-[12px] text-text-secondary">
-                    출발하고 싶은 사회를 글로 쓰면 AI가 계층·제도·다가올 일을 설정해요.
-                  </span>
-                </span>
+                {customOpen ? "닫기" : "✏️ 출발할 사회를 직접 쓰기 (고급)"}
               </button>
               {customOpen && (
                 <div className="flex flex-col gap-2 rounded-[28px] bg-white/[0.08] p-3">
+                  <p className="px-2 text-[12px] text-text-muted">
+                    글로 쓴 사회를 AI가 계층·제도·다가올 일로 설정해요.
+                  </p>
                   <textarea
                     value={idea}
                     onChange={(e) => setIdea(e.target.value)}
@@ -170,7 +189,7 @@ export default function SocietyPanel({
                 onClick={() => setSpec(null)}
                 className="shrink-0 rounded-full bg-white/[0.06] px-3 py-2 text-[12px] text-text-secondary hover:bg-white/[0.14]"
               >
-                ← 사회 고르기
+                ← 처음 화면
               </button>
             <div className="flex flex-1 gap-1 rounded-full bg-white/[0.06] p-1">
               {(
@@ -249,7 +268,7 @@ export default function SocietyPanel({
               {/* 정책 레버 — 새 제도가 바꾼 것만 펼쳐 보인다 */}
               <Section title="새 제도가 바꾸는 것">
                 {(() => {
-                  const isChanged = (k: keyof Levers) =>
+                  const isChanged = (k: LeverKey) =>
                     Math.abs(spec.policy[k] - spec.baseline[k]) > 1e-6 || k in overrides;
                   const changed = LEVER_META.filter((m) => isChanged(m.key));
                   const rest = LEVER_META.filter((m) => !isChanged(m.key));

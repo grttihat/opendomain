@@ -6,6 +6,7 @@ import {
   LEVER_META,
   type Shock,
   type Citizen,
+  type LeverKey,
   type Levers,
   type SocietyResult,
   type SocietySpec,
@@ -175,7 +176,7 @@ export function endingTitle(goals: GoalState[]): { title: string; text: string }
 }
 
 // --- 레버 이동 규칙 ------------------------------------------------------------
-export function movedKeys(prev: Levers, draft: Levers): (keyof Levers)[] {
+export function movedKeys(prev: Levers, draft: Levers): (LeverKey)[] {
   return LEVER_META.map((m) => m.key).filter((k) => Math.abs(prev[k] - draft[k]) > 1e-6);
 }
 
@@ -230,4 +231,84 @@ export function splitSummary(summary: string): { main: string; missing: string |
   const m = summary.match(/시뮬레이션에\s*반영되지\s*않음\s*[:：]\s*/);
   if (!m || m.index === undefined) return { main: summary, missing: null };
   return { main: summary.slice(0, m.index).trim(), missing: summary.slice(m.index + m[0].length).trim() };
+}
+
+// --- 당신이 만든 사회는 어떤 사회와 닮았나 ---------------------------------------------
+// 제도의 조합(레버·발명 제도)을 역사·현대·미래 사회의 특징과 비교한다.
+// 여러 특징이 겹치면 "A + B", 어느 것과도 뚜렷이 닮지 않으면 새로운 사회다.
+export type SocietyType = { key: string; name: string; desc: string };
+const TYPES: (SocietyType & { score: (lv: Levers) => number })[] = [
+  {
+    key: "neoliberal",
+    name: "시장 중심 사회",
+    desc: "세금과 복지가 얇고, 시장이 대부분을 정해요.",
+    score: (l) =>
+      l.marketFreedom < 75 ? 0 : 1 + (l.taxRate <= 15 ? 1 : 0) + (l.minLiving <= 50 ? 1 : 0) - (l.basicIncome > 0 ? 1 : 0),
+  },
+  {
+    key: "mixed",
+    name: "혼합 자본주의",
+    desc: "시장경제에 중간 정도의 세금과 복지를 섞은 사회 (지금의 한국형).",
+    score: (l) =>
+      (l.marketFreedom >= 55 && l.marketFreedom < 85 ? 0.6 : 0) +
+      (l.taxRate >= 12 && l.taxRate < 28 ? 0.5 : 0) +
+      (l.minLiving >= 40 && l.minLiving < 100 ? 0.5 : 0) -
+      (l.basicIncome >= 25 ? 1 : 0),
+  },
+  {
+    key: "welfare",
+    name: "복지 자본주의",
+    desc: "시장경제 위에 두터운 안전망을 얹은 사회 (북유럽형).",
+    score: (l) => (l.taxRate >= 28 ? 1 : 0) + (l.minLiving >= 100 ? 1 : 0) + (l.unemployBenefit >= 75 ? 1 : 0) + (l.marketFreedom >= 60 ? 0.5 : 0),
+  },
+  {
+    key: "ubi",
+    name: "기본소득 사회",
+    desc: "일과 생존을 떼어, 모두에게 조건 없는 소득을 주는 사회.",
+    score: (l) => (l.basicIncome >= 50 ? 2 : l.basicIncome >= 25 ? 1 : 0) + (l.aiTax >= 20 ? 0.5 : 0),
+  },
+  {
+    key: "aidividend",
+    name: "AI 배당 사회",
+    desc: "AI가 번 돈을 걷어 시민에게 나누는 사회.",
+    score: (l) => (l.aiTax >= 30 ? 1.5 : l.aiTax >= 15 ? 0.5 : 0) + (l.basicIncome >= 30 ? 1 : 0) + (l.reskill >= 1 ? 0.5 : 0),
+  },
+  {
+    key: "planned",
+    name: "국가사회주의",
+    desc: "국가가 기업을 소유하고 배급하며, 시장과 국경을 통제해요.",
+    score: (l) => (l.stateOwnership >= 60 ? 1.5 : 0) + (l.ration >= 40 ? 1 : 0) + (l.marketFreedom <= 30 ? 1 : 0) + (l.exitBarrier >= 80 ? 0.5 : 0),
+  },
+  {
+    key: "marketsocialism",
+    name: "시장사회주의",
+    desc: "국가가 큰 기업을 쥐되 작은 시장과 창업은 허용해요.",
+    score: (l) => (l.stateOwnership >= 30 && l.stateOwnership < 70 ? 1.5 : 0) + (l.marketFreedom >= 35 && l.marketFreedom < 70 ? 1 : 0),
+  },
+  {
+    key: "cooperative",
+    name: "협동 공동체 사회",
+    desc: "사람들이 함께 일하고 함께 소유하며, 소속감과 의미를 중시해요.",
+    score: (l) =>
+      (l.programs ?? []).filter((p) => (p.effects.belonging ?? 0) > 0 || (p.effects.meaning ?? 0) > 0).length * 1.2 +
+      (l.stateOwnership < 40 ? 0.3 : 0),
+  },
+  {
+    key: "closed",
+    name: "닫힌 국가",
+    desc: "나라 밖으로 나가기 어려운 사회.",
+    score: (l) => (l.exitBarrier >= 85 ? 1.5 : 0) - (l.stateOwnership >= 60 ? 1 : 0),
+  },
+];
+
+export function describeSociety(lv: Levers): { types: SocietyType[]; label: string; novel: boolean } {
+  const ranked = TYPES.map((t) => ({ t, s: t.score(lv) }))
+    .filter((x) => x.s >= 1.5)
+    .sort((a, b) => b.s - a.s)
+    .slice(0, 2)
+    .map((x) => ({ key: x.t.key, name: x.t.name, desc: x.t.desc }));
+  if (ranked.length === 0) {
+    return { types: [], label: "아직 이름 없는 사회", novel: true };
+  }
+  return { types: ranked, label: ranked.map((t) => t.name).join(" + "), novel: false };
 }

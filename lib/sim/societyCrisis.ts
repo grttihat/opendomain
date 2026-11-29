@@ -3,7 +3,16 @@
 // 계층별 실업·불만·이민·재정으로 판정한다. 조짐 → 경고 → 발생 순서로 와서,
 // 갑자기 터지는 일은 없다.
 
-import { LEVER_META, type Levers, type Shock, type SocietyResult, type SocietySpec } from "./society";
+import {
+  EFFECT_CAP,
+  type EffectKey,
+  type Program,
+  type ProgramTarget,
+  type ValueKey,
+  LEVER_META,
+  type LeverKey,
+  type Levers,
+  type Shock, type SocietyResult, type SocietySpec } from "./society";
 
 // --- 카드 ---------------------------------------------------------------------
 export type Card = {
@@ -13,10 +22,11 @@ export type Card = {
   apply: (lv: Levers) => Levers;
   kind: "basic" | "promise" | "invented";
   unmodeled?: string; // 발명 카드: 엔진이 아직 모르는 효과
+  emoji?: string;
 };
 
-const metaOf = (k: keyof Levers) => LEVER_META.find((m) => m.key === k)!;
-const bump = (lv: Levers, k: keyof Levers, d: number): Levers => {
+const metaOf = (k: LeverKey) => LEVER_META.find((m) => m.key === k)!;
+const bump = (lv: Levers, k: LeverKey, d: number): Levers => {
   const m = metaOf(k);
   const v = Math.round((lv[k] + d) / m.step) * m.step;
   return { ...lv, [k]: Math.max(m.min, Math.min(m.max, v)) };
@@ -174,7 +184,7 @@ export const BASIC_CARDS: Record<string, Card> = {
 
 // 공약 카드: 공약까지 남은 거리가 가장 먼 레버를 3분의 1씩 옮긴다.
 export function promiseCard(spec: SocietySpec, lv: Levers): Card | null {
-  let best: { k: keyof Levers; gap: number } | null = null;
+  let best: { k: LeverKey; gap: number } | null = null;
   for (const m of LEVER_META) {
     const total = spec.policy[m.key] - spec.baseline[m.key];
     if (Math.abs(total) < 1e-6) continue;
@@ -358,13 +368,17 @@ export const crisisLabel = LABEL;
 export type InventedCardData = {
   title: string;
   desc: string;
-  deltas: Partial<Levers>;
+  emoji: string;
+  deltas: Partial<Record<LeverKey, number>>;
+  program: Omit<Program, "id" | "name" | "emoji" | "strength"> | null; // 부품 조합 (없으면 레버만)
+  tier: 1 | 2 | 3; // ① 엔진이 아는 것만 ② ⚠가정 포함 ③ 엔진이 아직 시험 못 함
+  strength: number; // 가정 효과의 세기 (0.5 약 · 1 보통 · 1.5 강) — 플레이어가 정한다
   unmodeled: string; // 엔진이 아직 모르는 효과
   source: string; // 원래 아이디어 제목
 };
 
 // 한 카드가 움직일 수 있는 최대 크기 — 마법 카드 방지
-const DELTA_CAP: Record<keyof Levers, number> = {
+const DELTA_CAP: Record<LeverKey, number> = {
   basicIncome: 30,
   minLiving: 30,
   aiTax: 20,
@@ -388,35 +402,82 @@ export function normalizeInventedCard(raw: unknown, source: string): InventedCar
     const cap = DELTA_CAP[m.key];
     return { k: m.key, v: Math.max(-cap, Math.min(cap, v)), rel: Math.abs(v) / cap };
   })
-    .filter((x): x is { k: keyof Levers; v: number; rel: number } => x !== null)
+    .filter((x): x is { k: LeverKey; v: number; rel: number } => x !== null)
     .sort((a, b) => b.rel - a.rel)
     .slice(0, 2);
   const deltas: Partial<Levers> = {};
   for (const p of picked) deltas[p.k] = p.v;
+  // 부품 조합 — 대상·참여·비용·효과. 범위를 넘는 값은 잘라낸다
+  const TARGETS: ProgramTarget[] = ["all", "employed", "unemployed", "aiRisk", "poor", "retired"];
+  const VALUES: ValueKey[] = ["wealth", "equality", "freedom", "security"];
+  const rp = (r as { program?: Record<string, unknown> }).program;
+  let program: InventedCardData["program"] = null;
+  if (rp && typeof rp === "object") {
+    const ef = (rp.effects ?? {}) as Record<string, unknown>;
+    const effects: Partial<Record<EffectKey, number>> = {};
+    for (const k of Object.keys(EFFECT_CAP) as EffectKey[]) {
+      const v = Number(ef[k]);
+      if (Number.isFinite(v) && v !== 0) effects[k] = Math.max(-EFFECT_CAP[k], Math.min(EFFECT_CAP[k], v));
+    }
+    if (Object.keys(effects).length > 0) {
+      const hyp = (Array.isArray(rp.hypothesis) ? rp.hypothesis : []).filter((k): k is EffectKey =>
+        Object.prototype.hasOwnProperty.call(effects, String(k)),
+      );
+      program = {
+        target: TARGETS.includes(rp.target as ProgramTarget) ? (rp.target as ProgramTarget) : "all",
+        classes: Array.isArray(rp.classes) ? rp.classes.map(String).slice(0, 5) : undefined,
+        join: Math.max(0.05, Math.min(0.9, Number(rp.join) || 0.3)),
+        joinValue: VALUES.includes(rp.joinValue as ValueKey) ? (rp.joinValue as ValueKey) : undefined,
+        costPer: Math.max(0, Math.min(2000, Number(rp.costPer) || 0)),
+        effects,
+        hypothesis: hyp,
+      };
+    }
+  }
+  const tierRaw = Number((r as { tier?: unknown }).tier);
+  const hasEffect = program !== null || Object.keys(deltas).length > 0;
+  const tier: 1 | 2 | 3 = !hasEffect || tierRaw === 3 ? 3 : program && program.hypothesis.length > 0 ? 2 : 1;
   return {
     title: String(r.title ?? source).slice(0, 24) || "발명한 해법",
     desc: String(r.desc ?? ""),
+    emoji: String((r as { emoji?: unknown }).emoji ?? "🧪").slice(0, 4) || "🧪",
     deltas,
+    program,
+    tier,
+    strength: 1,
     unmodeled: String(r.unmodeled ?? ""),
     source,
   };
 }
 
 export function cardFromInvented(c: InventedCardData, index: number): Card {
+  const pid = `inv${index}`;
   return {
     id: `inv:${index}:${c.title}`,
     title: c.title,
     desc: c.desc,
     apply: (lv) => {
       let out = lv;
-      for (const [k, v] of Object.entries(c.deltas) as [keyof Levers, number][]) out = bump(out, k, v);
+      for (const [k, v] of Object.entries(c.deltas) as [LeverKey, number][]) out = bump(out, k, v);
+      if (c.program && !(out.programs ?? []).some((pr) => pr.id === pid)) {
+        const pr: Program = { ...c.program, id: pid, name: c.title, emoji: c.emoji, strength: c.strength };
+        out = { ...out, programs: [...(out.programs ?? []), pr] };
+      }
       return out;
     },
     kind: "invented",
     unmodeled: c.unmodeled || undefined,
+    emoji: c.emoji,
   };
 }
 
 // 게임 → 사고확장기로 가져가는 숙제, 그리고 돌아올 때 들고 오는 아이디어
-export type InventQuest = { crisisTitle: string; problem: string; startedAt: number };
-export type IncomingIdea = { title: string; summary: string; crisisTitle: string; problem: string };
+export type InventOrigin = "society" | "market";
+export type InventQuest = { crisisTitle: string; problem: string; startedAt: number; origin: InventOrigin };
+export type IncomingIdea = {
+  title: string;
+  summary: string;
+  crisisTitle: string;
+  problem: string;
+  origin: InventOrigin;
+};

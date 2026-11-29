@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useIdea } from "../state/IdeaContext";
 import { apiPath } from "@/lib/apiPath";
-import { simulate, type MarketSpec, type Npc } from "@/lib/sim/market";
+import { simulate, type MarketSpec, type NeedCard, type Npc } from "@/lib/sim/market";
 import Village2D, { type VillageStatus } from "./Village2D";
 import SocietyPanel from "./SocietyPanel";
 import type { IncomingIdea } from "@/lib/sim/societyCrisis";
@@ -53,6 +53,65 @@ export function Section({ title, children }: { title: string; children: React.Re
   );
 }
 
+// 니즈 카드 — NPC 말풍선을 니즈 단위로 모은 것. 사고확장기의 "분해 facet"을
+// 사람의 목소리로 대신한다. 카드 하나를 골라 바로 사고확장으로 간다.
+function NeedBoard({
+  cards,
+  population,
+  onThink,
+}: {
+  cards: NeedCard[];
+  population: number;
+  onThink?: (c: NeedCard) => void;
+}) {
+  const blocked = cards.filter((c) => c.kind === "blocked");
+  const met = cards.filter((c) => c.kind === "met");
+  const max = Math.max(1, ...cards.map((c) => c.count));
+  const row = (c: NeedCard) => (
+    <div
+      key={`${c.kind}:${c.key}`}
+      className={`flex flex-col gap-1 rounded-2xl p-3 ${c.kind === "blocked" ? "bg-red-400/[0.07]" : "bg-emerald-400/[0.07]"}`}
+    >
+      <span className="text-[14px] text-text-primary">“{c.voice}”</span>
+      <span className="flex items-center gap-2 text-[11px] text-text-muted">
+        <span className="shrink-0">{c.label}</span>
+        <span className="h-1 flex-1 overflow-hidden rounded-full bg-white/10">
+          <span
+            className={`block h-full ${c.kind === "blocked" ? "bg-red-300/70" : "bg-emerald-300/70"}`}
+            style={{ width: `${(c.count / max) * 100}%` }}
+          />
+        </span>
+        <span className="shrink-0 text-text-secondary">
+          {c.count}명 · {Math.round((c.count / Math.max(1, population)) * 100)}%
+        </span>
+      </span>
+      <span className="text-[11px] text-text-muted">
+        주로 {c.segments.slice(0, 3).map((x) => `${x.name} ${x.count}`).join(" · ")}
+      </span>
+      {onThink && c.key !== "unaware" && (
+        <button
+          type="button"
+          onClick={() => onThink(c)}
+          className="self-start rounded-full bg-amber-300/15 px-3 py-1 text-[12px] text-amber-200 hover:bg-amber-300/25"
+        >
+          💭 이 마음으로 사고확장
+        </button>
+      )}
+    </div>
+  );
+  return (
+    <Section title="💭 사람들의 속마음">
+      <p className="text-[11px] text-text-muted">
+        마을 말풍선을 마음별로 모았어요. 망설이는 이유 하나가 곧 풀어야 할 문제(facet)예요.
+      </p>
+      {blocked.length > 0 && <p className="text-[12px] text-red-200/80">망설이거나 그만둔 이유</p>}
+      {blocked.map(row)}
+      {met.length > 0 && <p className="text-[12px] text-emerald-200/80">쓰는 이유</p>}
+      {met.map(row)}
+    </Section>
+  );
+}
+
 export default function MarketRoom({
   open,
   onClose,
@@ -66,7 +125,7 @@ export default function MarketRoom({
   initialIdea: string;
   // 가상사회 게임 ↔ 사고확장기 왕복. 닫혀 있어도 게임 상태를 지키려고
   // 컴포넌트는 언마운트하지 않고 숨기기만 한다.
-  onInvent?: (q: { crisisTitle: string; problem: string }) => void;
+  onInvent?: (q: { crisisTitle: string; problem: string; origin?: "society" | "market" }) => void;
   incoming?: IncomingIdea | null;
   onIncomingDone?: () => void;
 }) {
@@ -84,6 +143,12 @@ export default function MarketRoom({
   // 가상검증 종류: 제품(수요) / 사회제도
   const [lab, setLab] = useState<"market" | "society">("market");
   const [everOpened, setEverOpened] = useState(open);
+  // 사고확장기에서 가져온 해법을 적용한 이력 — 적용 전후 말풍선이 어떻게 바뀌었나
+  const [applied, setApplied] = useState<
+    { title: string; summary: string; unmodeled: string; before: { buyers: number; top: NeedCard | null } }[]
+  >([]);
+  const [applying, setApplying] = useState<string | null>(null);
+  const [applyErr, setApplyErr] = useState<string | null>(null);
   useEffect(() => {
     if (open) setEverOpened(true);
   }, [open]);
@@ -105,6 +170,7 @@ export default function MarketRoom({
       const data = (await res.json()) as { spec?: MarketSpec; error?: string };
       if (!res.ok || !data.spec) throw new Error(data.error ?? `요청 실패 (${res.status})`);
       setSpec(data.spec);
+      setApplied([]);
       setPriceMul(1);
       setReliability(null);
       setPickedWeek(null);
@@ -135,8 +201,9 @@ export default function MarketRoom({
     if (!result || !spec) return null;
     const people = result.npcs.map((n) => ({ id: n.id, segment: n.segment }));
     const segments = spec.segments.map((s) => s.name);
-    const priorityIds = result.events.map((e) => e.npcId);
-    const events = result.events.map((e) => ({
+    const priorityIds = [...result.voices.map((v) => v.npcId), ...result.events.map((e) => e.npcId)];
+    const voiceEvents = result.voices.map((v) => ({ tick: v.week, personId: v.npcId, bubble: v.text }));
+    const events = [...voiceEvents, ...result.events.map((e) => ({
       tick: e.week,
       personId: e.npcId,
       bubble: e.text.includes("첫 구매")
@@ -148,7 +215,7 @@ export default function MarketRoom({
             : e.text.includes("기대")
               ? "기대 이하…"
               : "샀어요",
-    }));
+    }))];
     return { people, segments, priorityIds, events };
   }, [result, spec]);
   const marketState = useCallback(
@@ -191,6 +258,76 @@ export default function MarketRoom({
     },
     [result, marketState],
   );
+
+  // 사고확장기에서 해법을 들고 돌아오면 제품을 바꾸고 같은 사람들로 다시 돌린다
+  useEffect(() => {
+    if (!incoming || incoming.origin !== "market" || !spec || !result) return;
+    let alive = true;
+    const before = {
+      buyers: result.buyers,
+      top: result.needCards.find((c) => c.kind === "blocked" && c.key !== "unaware") ?? null,
+    };
+    setApplying(incoming.title);
+    setApplyErr(null);
+    setLab("market");
+    setView("village");
+    fetch(apiPath("/api/market-apply"), {
+      method: "POST",
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        product: { name: spec.product.name, summary: spec.productSummary, price: spec.product.price, benefits: spec.product.benefits },
+        needs: spec.needs.map((n) => ({ key: n.key, label: n.label })),
+        idea: { title: incoming.title, summary: incoming.summary },
+        focus: incoming.problem,
+      }),
+    })
+      .then(async (res) => {
+        const data = (await res.json()) as {
+          change?: {
+            name: string;
+            summary: string;
+            benefits: Record<string, number>;
+            priceMul: number;
+            reliabilityDelta: number;
+            unmodeled: string;
+          };
+          error?: string;
+        };
+        if (!res.ok || !data.change) throw new Error(data.error ?? `요청 실패 (${res.status})`);
+        if (!alive) return;
+        const ch = data.change;
+        const clamp = (x: number) => Math.max(0, Math.min(1, x));
+        setSpec((sp) =>
+          sp
+            ? {
+                ...sp,
+                productSummary: ch.summary || sp.productSummary,
+                product: {
+                  ...sp.product,
+                  name: ch.name || sp.product.name,
+                  price: Math.round((sp.product.price * ch.priceMul) / 1000) * 1000,
+                  reliability: clamp(sp.product.reliability + ch.reliabilityDelta),
+                  benefits: Object.fromEntries(
+                    Object.entries(sp.product.benefits).map(([k, v]) => [k, clamp(v + (ch.benefits[k] ?? 0))]),
+                  ),
+                },
+              }
+            : sp,
+        );
+        setPriceMul(1);
+        setReliability(null);
+        setApplied((a) => [...a, { title: incoming.title, summary: ch.summary, unmodeled: ch.unmodeled, before }]);
+      })
+      .catch((e) => alive && setApplyErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => {
+        if (alive) setApplying(null);
+        onIncomingDone?.();
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incoming]);
 
   // 한 번도 열지 않았으면 그리지 않는다. 한 번 연 뒤로는 숨기기만 해서
   // 사고확장기에 다녀와도 게임이 그대로 남아 있게 한다.
@@ -245,7 +382,7 @@ export default function MarketRoom({
         <SocietyPanel
           initialIdea={initialIdea}
           onInvent={onInvent}
-          incoming={incoming}
+          incoming={incoming?.origin === "society" ? incoming : null}
           onIncomingDone={onIncomingDone}
           onCloseRoom={onClose}
         />
@@ -370,7 +507,73 @@ export default function MarketRoom({
                     onPick={(id) => setNpc(result.npcs[id] ?? null)}
                   />
                 )
-              ) : (
+              ) : null}
+
+              {applying && (
+                <p className="rounded-2xl bg-amber-300/10 px-4 py-3 text-[12px] text-amber-200">
+                  🧪 「{applying}」을 제품에 적용하는 중… 같은 사람들로 다시 돌려볼게요.
+                </p>
+              )}
+              {applyErr && <p className="px-1 text-[12px] text-red-300">적용 실패: {applyErr}</p>}
+              {applied.length > 0 && (
+                <Section title="🧪 적용한 해법">
+                  {applied.map((a, i) => {
+                    const after =
+                      i === applied.length - 1
+                        ? {
+                            buyers: result.buyers,
+                            topCount: a.before.top
+                              ? result.needCards.find((c) => c.kind === "blocked" && c.key === a.before.top!.key)?.count ?? 0
+                              : 0,
+                          }
+                        : null;
+                    return (
+                      <div key={i} className="flex flex-col gap-1 border-b border-white/[0.06] pb-2 text-[12px] last:border-0 last:pb-0">
+                        <span className="text-[13px] text-text-primary">{a.title}</span>
+                        {a.summary && <span className="text-text-secondary">{a.summary}</span>}
+                        {after && (
+                          <span className="text-text-secondary">
+                            구매 {a.before.buyers}명 → <span className="text-text-primary">{after.buyers}명</span>
+                            {a.before.top && (
+                              <>
+                                {" "}
+                                · “{a.before.top.voice}” {a.before.top.count}명 →{" "}
+                                <span className="text-text-primary">{after.topCount}명</span>
+                              </>
+                            )}
+                          </span>
+                        )}
+                        {a.unmodeled && (
+                          <span className="text-[11px] text-amber-200/80">⚠ 시뮬레이션이 모르는 효과: {a.unmodeled}</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </Section>
+              )}
+
+              <NeedBoard
+                cards={result.needCards}
+                population={result.population}
+                onThink={
+                  onInvent
+                    ? (c) => {
+                        const segs = c.segments.slice(0, 2).map((x) => x.name).join(", ");
+                        onInvent({
+                          origin: "market",
+                          crisisTitle: `${spec.product.name}: ${c.label}`,
+                          problem: `[${spec.product.name}] ${spec.productSummary} 고객 ${c.count}명이 "${c.voice}"라고 말해요(${c.label}, 주로 ${segs}). ${
+                            c.kind === "blocked"
+                              ? "이 마음을 바꿔서 이 사람들이 쓰게 하려면? 가격 부담도 함께 생각해서."
+                              : "이 사람들이 좋아하는 이 점을 더 살리려면?"
+                          }`,
+                        });
+                      }
+                    : undefined
+                }
+              />
+
+              {view === "report" && (
               <>
               {/* 핵심 숫자 */}
               <div className="grid grid-cols-2 gap-2">
@@ -487,6 +690,15 @@ export default function MarketRoom({
                     : `${npc.boughtWeek}주차에 사서 계속 쓰는 중이에요.${npc.viaReferral ? " (추천으로 알게 됨)" : ""}`
                   : `안 샀어요 — ${npc.reason ?? "망설이는 중"}`}
               </p>
+              {(() => {
+                const key = npc.blocked ?? npc.met;
+                const card = key ? result?.needCards.find((c) => c.key === key && c.kind === (npc.blocked ? "blocked" : "met")) : null;
+                return card ? (
+                  <p className={`rounded-xl px-3 py-2 text-[14px] ${npc.blocked ? "bg-red-400/[0.08] text-red-100" : "bg-emerald-400/[0.08] text-emerald-100"}`}>
+                    “{card.voice}” <span className="text-[11px] text-text-muted">— {card.label}, 같은 마음 {card.count}명</span>
+                  </p>
+                ) : null;
+              })()}
               <div className="flex flex-col gap-1.5 rounded-2xl bg-white/[0.04] p-3 text-[12px]">
                 <span className="text-text-muted">결정 근거</span>
                 <Bar label="제품이 채워주는 정도" value={npc.productScore} max={1} note={npc.productScore.toFixed(2)} />

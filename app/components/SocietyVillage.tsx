@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useMemo } from "react";
-import type { Citizen, SocietyResult, SocietySpec } from "@/lib/sim/society";
-import Village2D, { type CenterMood, type VillageStatus, type ZoneMood } from "./Village2D";
+import type { Citizen, Levers, SocietyResult, SocietySpec } from "@/lib/sim/society";
+import Village2D, { type CenterMood, type CivicView, type VillageStatus, type ZoneMood } from "./Village2D";
 import { detectCrises, type Crisis } from "@/lib/sim/societyCrisis";
 
 // 사회 시뮬 결과 → 2D 마을. 자유 실험 화면과 통치자 게임 엔딩이 함께 쓴다.
@@ -26,6 +26,8 @@ export default function SocietyVillage({
   markers = null,
   centerMarker = null,
   onZoneTap,
+  levers = null,
+  zoneTints = null,
 }: {
   spec: SocietySpec;
   result: SocietyResult;
@@ -36,7 +38,9 @@ export default function SocietyVillage({
   tint?: string | null; // 계절 색감
   markers?: Record<string, string> | null; // 계층 이름 → 동네 위 아이콘 (위기)
   centerMarker?: string | null;
-  onZoneTap?: (cls: string | "center") => void;
+  onZoneTap?: (cls: string | "center" | "civic") => void;
+  levers?: Levers | null; // 지금 제도 — 마을의 사물로 그린다
+  zoneTints?: Record<string, string> | null; // 계층 이름 → 동네 색 (보기 모드·미리보기)
 }) {
   // 사람·동네 구성은 같은 사회(spec)에서 바뀌지 않는다. live에선 이걸 고정해야
   // 해마다 마을이 처음부터 다시 그려지지 않는다.
@@ -83,9 +87,11 @@ export default function SocietyVillage({
       else if (lv("rehire")) Object.assign(mood, { sign: "다시 일터로", signColor: "#2f9e5b" });
       const mk = cls ? markers?.[cls] : undefined;
       if (mk) Object.assign(mood, { marker: mk, highlight: true });
+      const tint = cls ? zoneTints?.[cls] : undefined;
+      if (tint) mood.tint = tint;
       return mood;
     },
-    [crisesByYear, spec, markers],
+    [crisesByYear, spec, markers, zoneTints],
   );
   const centerMood = useCallback(
     (y: number): CenterMood => {
@@ -100,6 +106,48 @@ export default function SocietyVillage({
     },
     [result],
   );
+  // 제도의 모습 — 레버 값을 건물 크기·동전 흐름·성벽·깃발·가판대로
+  const civic = useMemo<CivicView | null>(() => {
+    if (!levers) return null;
+    const lvl = (v: number, a: number, b: number, c: number) => (v >= c ? 3 : v >= b ? 2 : v >= a ? 1 : 0);
+    const P = result.policy[result.years - 1];
+    const poorest = spec.classes.reduce((m, c, i) => (c.income < spec.classes[m].income ? i : m), 0);
+    const flows: CivicView["flows"] = [];
+    spec.classes.forEach((_, i) => {
+      flows.push({ from: i, to: "center", color: "#f6d365", amount: levers.taxRate / 40 });
+      if (levers.basicIncome > 0) flows.push({ from: "center", to: i, color: "#4be08a", amount: levers.basicIncome / 80 });
+    });
+    flows.push({
+      from: "center",
+      to: poorest,
+      color: "#8fd3ff",
+      amount: (levers.minLiving + levers.unemployBenefit) / 160,
+    });
+    const hasAi = (P?.aiShare ?? 0) > 0.01;
+    if (hasAi && levers.aiTax > 0) flows.push({ from: "factory", to: "center", color: "#c38bff", amount: levers.aiTax / 30 });
+    return {
+      buildings: [
+        { emoji: "🏫", level: lvl(levers.reskill, 0.2, 0.8, 1.6) },
+        { emoji: "🏢", level: lvl(levers.unemployBenefit, 20, 50, 75) },
+        { emoji: "🏡", level: lvl(levers.pension, 15, 35, 55) },
+        { emoji: "📦", level: lvl(levers.ration, 1, 40, 90) },
+        { emoji: "🤖", level: hasAi ? lvl(P!.aiShare, 0.01, 0.15, 0.3) : 0 },
+        // 발명한 제도는 새 건물로 선다
+        ...(levers.programs ?? []).slice(0, 7).map((pr) => ({ emoji: pr.emoji, level: 2 })),
+      ],
+      flows,
+      wall: levers.exitBarrier / 100,
+      flags: levers.stateOwnership / 100,
+      stalls: levers.marketFreedom / 100,
+      net: { zone: poorest, level: lvl(levers.minLiving, 40, 80, 130) },
+    };
+  }, [levers, result, spec]);
+
+  const progEmoji = useMemo(
+    () => new Map((levers?.programs ?? []).map((pr) => [pr.id, pr.emoji])),
+    [levers],
+  );
+
   const statusAt = useCallback(
     (id: number, y: number): VillageStatus => {
       const c = result.citizens[id];
@@ -108,11 +156,14 @@ export default function SocietyVillage({
       if (st === "gone") return { icon: null, gone: true };
       const faded = c.unemployedYears.includes(y); // 일자리를 잃은 사람은 흐릿하게
       if (id === meId) return { icon: "★", iconColor: "#ffd84b", faded };
+      // 발명한 제도에 참여한 사람은 그 제도의 아이콘을 머리 위에
+      const joined = c.programs.find((pj) => pj.year === y);
+      if (joined) return { icon: progEmoji.get(joined.id) ?? "🧪", faded };
       if (st === "support") return { icon: "+", iconColor: SUPPORT, faded };
       if (st === "oppose") return { icon: "−", iconColor: OPPOSE, faded };
       return { icon: null, faded };
     },
-    [result, meId],
+    [result, meId, progEmoji],
   );
   const visitsAt = useCallback(
     (id: number, y: number) => Boolean(result.citizens[id]?.protestYears.includes(y)),
@@ -152,8 +203,11 @@ export default function SocietyVillage({
       fill={fill}
       tint={tint}
       centerMarker={centerMarker}
+      civic={civic}
       onZoneTap={
-        onZoneTap ? (z) => onZoneTap(z === "center" ? "center" : spec.classes[z]?.name ?? "center") : undefined
+        onZoneTap
+          ? (z) => onZoneTap(z === "center" || z === "civic" ? z : spec.classes[z]?.name ?? "center")
+          : undefined
       }
       onPick={(id) => {
         const c = result.citizens[id];

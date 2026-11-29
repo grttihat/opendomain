@@ -36,7 +36,20 @@ export type ZoneMood = {
   signColor?: string;
   marker?: string; // 동네 위에 떠 있는 큰 아이콘 (예: 🔴 위기) — 탭 유도
   highlight?: boolean; // 테두리가 맥박치듯 빛남
+  tint?: string; // 동네 전체 색칠 (보기 모드·미리보기)
 };
+
+// 제도를 눈에 보이게 — 레버 하나하나가 마을의 사물이 된다
+export type CivicView = {
+  buildings: { emoji: string; level: number }[]; // 공공시설 구역 (level 0~3, 0이면 빈 터)
+  flows: { from: number | "center" | "factory"; to: number | "center"; color: string; amount: number }[]; // 동전 흐름 0~1
+  wall?: number; // 출구 성벽 높이 0~1
+  flags?: number; // 국유화 깃발 0~1
+  stalls?: number; // 길가 가판대 0~1
+  net?: { zone: number; level: number } | null; // 최저 보장 그물
+};
+// 시청 오른쪽 빈 블록 (3×4칸) — 공공시설 구역
+const CIVIC = { x: 15 * T, y: 8 * T, w: 3 * T, h: 4 * T };
 // 가운데 건물 연출: 금고(0~1), 공공시설 축소, 축제
 export type CenterMood = { treasury?: number; closed?: boolean; festival?: boolean; notice?: string };
 export type VillageLegend = { icon: string; color: string; label: string; n: number };
@@ -266,6 +279,7 @@ export default function Village2D({
   tint = null,
   onZoneTap,
   centerMarker = null,
+  civic = null,
 }: {
   people: VillagePerson[];
   segments: string[];
@@ -285,8 +299,9 @@ export default function Village2D({
   centerMood?: (tick: number) => CenterMood;
   fill?: boolean; // 게임 전체화면: 부모 크기에 맞춰 그리고, 재생 컨트롤·범례를 숨긴다
   tint?: string | null; // 계절 색감 (rgba)
-  onZoneTap?: (segIndex: number | "center") => void;
+  onZoneTap?: (segIndex: number | "center" | "civic") => void;
   centerMarker?: string | null; // 시청 위 아이콘 (나라 전체 위기)
+  civic?: CivicView | null;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -314,6 +329,8 @@ export default function Village2D({
   const centerMarkerRef = useRef(centerMarker);
   centerMarkerRef.current = centerMarker;
   const offsetRef = useRef({ x: 0, y: 0 });
+  const civicRef = useRef(civic);
+  civicRef.current = civic;
 
   // 표본: 사건 주인공을 먼저 넣고, 나머지는 그룹 비율대로.
   const sample = useMemo(() => {
@@ -637,6 +654,114 @@ export default function Village2D({
         }
       }
 
+      // 동네 색칠 (보기 모드·미리보기)
+      if (zm) {
+        segments.forEach((_, i) => {
+          const t = zm(i, tk).tint;
+          if (!t) return;
+          const z = zones[i];
+          ctx.fillStyle = t;
+          ctx.fillRect(z.x, z.y, z.w, z.h);
+        });
+      }
+
+      // 제도의 모습 — 공공시설·동전 흐름·성벽·깃발·가판대·그물
+      const cv = civicRef.current;
+      if (cv) {
+        // 길가 가판대 (시장 자유)
+        const nStall = Math.round((cv.stalls ?? 0) * 8);
+        for (let k = 0; k < nStall; k++) {
+          const sx = (k % 2 === 0 ? 1 : 10.3) * T + Math.floor(k / 2) * 1.6 * T;
+          const sy = ROAD_Y - T - 6;
+          ctx.fillStyle = "#c9a36b";
+          ctx.fillRect(sx, sy + 3, 10, 5);
+          ctx.fillStyle = k % 3 === 0 ? "#e0453a" : k % 3 === 1 ? "#3a7bd5" : "#f0b43a";
+          ctx.fillRect(sx - 1, sy, 12, 3);
+        }
+        // 최저 보장 그물 — 가장 어려운 동네 바닥
+        if (cv.net && cv.net.level > 0) {
+          const z = zones[cv.net.zone];
+          if (z) {
+            ctx.strokeStyle = `rgba(140,200,255,${0.25 + 0.2 * cv.net.level})`;
+            ctx.lineWidth = 1;
+            const gap = 14 - cv.net.level * 3;
+            ctx.beginPath();
+            for (let gx = z.x; gx <= z.x + z.w; gx += gap) {
+              ctx.moveTo(gx, z.y + z.h - 10);
+              ctx.lineTo(gx + 8, z.y + z.h - 2);
+              ctx.moveTo(gx + 8, z.y + z.h - 10);
+              ctx.lineTo(gx, z.y + z.h - 2);
+            }
+            ctx.stroke();
+          }
+        }
+        // 공공시설 구역
+        ctx.fillStyle = "rgba(60,50,40,0.35)";
+        ctx.fillRect(CIVIC.x + 2, CIVIC.y + 2, CIVIC.w - 4, CIVIC.h - 4);
+        cv.buildings.forEach((b, k) => {
+          const cx = CIVIC.x + 8 + (k % 3) * 16;
+          const cy = CIVIC.y + 12 + Math.floor(k / 3) * 18;
+          if (b.level <= 0) {
+            ctx.fillStyle = "rgba(255,255,255,0.12)";
+            ctx.fillRect(cx - 5, cy - 4, 10, 8);
+            return;
+          }
+          ctx.font = `${8 + b.level * 2}px sans-serif`;
+          ctx.fillText(b.emoji, cx, cy);
+          for (let d = 0; d < 3; d++) {
+            ctx.fillStyle = d < b.level ? "#ffd84b" : "rgba(255,255,255,0.25)";
+            ctx.fillRect(cx - 5 + d * 4, cy + 8, 3, 2);
+          }
+        });
+        // 출구 성벽
+        if (cv.wall && cv.wall > 0.05) {
+          const wh = 4 + cv.wall * 22;
+          ctx.fillStyle = "#7b7166";
+          ctx.fillRect(ROAD_X - T - 2, H - wh, 2 * T + 4, wh);
+          ctx.fillStyle = "#5d554c";
+          for (let bx = ROAD_X - T - 2; bx < ROAD_X + T + 2; bx += 6) ctx.fillRect(bx, H - wh, 3, 3);
+        }
+        // 동전 흐름 — 동네·공장 → 시청(세금), 시청 → 동네(지원)
+        const doorPt = { x: DOOR.x, y: DOOR.y - 2 };
+        const zonePt = (zi: number) => {
+          const z = zones[zi];
+          return z ? { x: z.x + z.w / 2, y: z.y + z.h / 2 } : doorPt;
+        };
+        const factoryPt = { x: CIVIC.x + CIVIC.w / 2, y: CIVIC.y + CIVIC.h - 6 };
+        const pathOf = (a: { x: number; y: number }, b: { x: number; y: number }) => [
+          a,
+          { x: ROAD_X, y: a.y },
+          { x: ROAD_X, y: b.y },
+          b,
+        ];
+        const along = (pts: { x: number; y: number }[], t: number) => {
+          const segs = pts.slice(1).map((q, i) => Math.hypot(q.x - pts[i].x, q.y - pts[i].y));
+          const total = segs.reduce((a, b) => a + b, 0) || 1;
+          let d = t * total;
+          for (let i = 0; i < segs.length; i++) {
+            if (d <= segs[i] || i === segs.length - 1) {
+              const r = segs[i] ? Math.min(1, d / segs[i]) : 0;
+              return { x: pts[i].x + (pts[i + 1].x - pts[i].x) * r, y: pts[i].y + (pts[i + 1].y - pts[i].y) * r };
+            }
+            d -= segs[i];
+          }
+          return pts[pts.length - 1];
+        };
+        for (const f of cv.flows) {
+          const n = Math.round(Math.min(1, f.amount) * 5);
+          if (n <= 0) continue;
+          const a = f.from === "center" ? doorPt : f.from === "factory" ? factoryPt : zonePt(f.from);
+          const b = f.to === "center" ? doorPt : zonePt(f.to);
+          const pts = f.from === "factory" ? [a, { x: a.x, y: doorPt.y }, b] : pathOf(a, b);
+          for (let k = 0; k < n; k++) {
+            const t = (now / 2600 + k / n) % 1;
+            const q = along(pts, t);
+            ctx.fillStyle = f.color;
+            ctx.fillRect(q.x - 1.5, q.y - 1.5, 3, 3);
+          }
+        }
+      }
+
       // 동네·시청 위 큰 아이콘 (위기) — 살짝 떠오르내리며 탭을 유도
       if (zm) {
         segments.forEach((_, i) => {
@@ -667,6 +792,14 @@ export default function Village2D({
         ctx.fillRect(sx - tw / 2, sy - 5, 3, 10);
         ctx.fillStyle = "#fff6e0";
         ctx.fillText(text, sx + 1, sy);
+        const fl = civicRef.current?.flags ?? 0;
+        if (fl > 0.15) {
+          const fx = sx + tw / 2 + 2;
+          ctx.fillStyle = "#6b4a2a";
+          ctx.fillRect(fx, sy - 10, 1, 14);
+          ctx.fillStyle = "#d8322b";
+          ctx.fillRect(fx + 1, sy - 10, 4 + fl * 6, 3 + fl * 3);
+        }
       });
 
       // 사람 (y 정렬로 앞뒤)
@@ -767,6 +900,10 @@ export default function Village2D({
       return;
     }
     if (!onZoneTap) return;
+    if (civicRef.current && wx >= CIVIC.x && wx <= CIVIC.x + CIVIC.w && wy >= CIVIC.y && wy <= CIVIC.y + CIVIC.h) {
+      onZoneTap("civic");
+      return;
+    }
     if (wx >= SHOP.x && wx <= SHOP.x + SHOP.w && wy >= SHOP.y - 24 && wy <= SHOP.y + SHOP.h) {
       onZoneTap("center");
       return;

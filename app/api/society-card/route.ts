@@ -5,29 +5,42 @@ import { normalizeInventedCard } from "@/lib/sim/societyCrisis";
 
 export const runtime = "nodejs";
 
-// 사고확장기에서 발명한 해법 → 통치 게임 카드. 엔진이 아는 7개 레버로
-// 번역되는 부분만 효과로 인정하고, 나머지는 "엔진이 모르는 효과"로 남긴다.
-// 그래야 무엇이든 해결하는 마법 카드가 나오지 않는다.
-const SYSTEM = `너는 정책 번역가다. 사용자가 발명한 해법 아이디어를, 사회 시뮬레이션 엔진이 이해하는 정책 레버 변화로 정직하게 옮긴다.
+// 사고확장기에서 발명한 해법 → 통치 게임 카드. 엔진이 아는 부품(제도의 대상·참여·
+// 비용·효과, 나라 전체 레버)의 조합으로만 옮기고, 검증 안 된 효과는 가정으로,
+// 표현할 수 없는 것은 tier 3으로 남긴다. 그래야 마법 카드가 나오지 않는다.
+const SYSTEM = `너는 제도 번역가다. 사용자가 사고확장으로 발명한 해법을, 사회 시뮬레이션 엔진이 실행할 수 있는 "부품 조합"으로 정직하게 옮긴다. 엔진은 시민 수백 명이 각자 처지와 가치관으로 움직이는 규칙 기반 시뮬레이션이다.
 
-엔진이 아는 레버 (변화량으로 답한다, 현재 값에 더해짐):
-- basicIncome: 전 국민 기본소득, 월 만원
-- aiTax: AI·자동화로 늘어난 기업 이익에 매기는 세율, %p
-- unemployBenefit: 실업급여 소득대체율, %p
-- reskill: 직업 재훈련 예산, GDP 대비 %p (재취업 확률을 높임)
-- minLiving: 최저생활 보장선, 월 만원
-- taxRate: 소득세 평균 실효세율, %p
-- topTax: 연 1억 초과분 추가세율, %p
+## 부품 1: 제도(program) — 새로 생기는 서비스·시설·규칙
+- target: 누구에게? "all" | "employed"(일하는 사람) | "unemployed"(실직자) | "aiRisk"(AI 대체 위험이 큰 사람) | "poor"(가난한 사람) | "retired"(은퇴자)
+- join: 대상 중 참여하는 비율 0.05~0.9 (자발적 참여면 낮게, 자동 적용이면 높게)
+- joinValue: 이 가치를 중시하는 사람일수록 더 참여 — "wealth" | "equality" | "freedom" | "security" (없으면 생략)
+- costPer: 참여자 1인당 연 비용, 만원 (금고에서 나감. 공짜인 제도는 없다)
+- effects: 참여자에게 생기는 변화 (해법의 메커니즘이 실제로 건드리는 것만)
+  - income: 참여자에게 주는 돈, 연 만원 (0~600)
+  - reemploy: 실직 참여자의 재취업 확률 증가 (0~0.3)
+  - effort: 일하는 강도 증가 (-0.1~0.1)
+  - startup: 창업 확률 증가 배수 (0~1)
+  - stay: 나라에 머물고 싶은 마음 (0~0.05)
+  - honesty: 탈세 감소 (0~0.5)
+  - belonging: 소속감, 함께한다는 느낌 (0~0.06)
+  - meaning: 삶의 의미, 쓸모 있다는 느낌 (0~0.06)
+- hypothesis: effects 중 실제 연구로 크기가 확인되지 않은 것의 키 목록. 대부분의 새 아이디어는 여기에 해당한다. 정직하게 표시하라.
 
-규칙:
-- 아이디어의 메커니즘이 실제로 바꾸는 레버만 고른다. 최대 2개.
-- 크기는 현실적으로 작게: 한 번에 basicIncome·minLiving ±30 이내, aiTax·topTax·unemployBenefit ±20 이내, taxRate ±5 이내, reskill ±1 이내.
-- 돈이 드는 해법이면 그 돈이 레버에 드러나야 한다(재훈련 예산 증가 등). 비용을 숨기지 마라.
-- 레버로 옮겨지지 않는 효과(심리, 제도 설계, 문화 등)는 억지로 레버에 넣지 말고 unmodeled에 한 문장으로 적어라. 없으면 빈 문자열.
-- title: 카드 이름 (12자 이내, 생활 언어). desc: 무엇을 하고 무엇을 감수하는지 한두 문장, 전문 용어 없이.
+## 부품 2: 레버(deltas) — 나라 전체 제도의 변화 (필요할 때만, 최대 2개)
+taxRate(%p), topTax(%p), basicIncome(월 만원), minLiving(월 만원), unemployBenefit(%p), reskill(GDP %p), aiTax(%p), pension(%p), stateOwnership(%p), ration(월 만원), exitBarrier(%p), marketFreedom(%p)
+재원이 필요한 해법이면 그 재원도 레버로 드러내라(예: aiTax +5).
+
+## tier
+- 1: 엔진이 아는 부품만으로 표현됨 (hypothesis 없음)
+- 2: 부품으로 표현되지만 효과 크기가 가정임 (hypothesis 있음)
+- 3: 이 부품들로는 표현할 수 없음 (예: 의사결정 방식, 문화, 기술 자체). program과 deltas를 비우고 unmodeled에 무엇이 필요한지 적어라. 억지로 끼워 맞추지 마라.
+
+## 그 밖에
+- title: 카드 이름 (12자 이내, 생활 언어). emoji: 마을에 세울 건물 이모지 하나. desc: 무엇을 하고 무엇을 감수하는지 한두 문장, 전문 용어 없이.
+- unmodeled: 부품으로 옮기지 못한 효과 한 문장 (없으면 빈 문자열).
 
 출력 형식:
-{"title":"...","desc":"...","deltas":{"reskill":0.5,"aiTax":5},"unmodeled":"..."}`;
+{"title":"...","emoji":"🏋️","desc":"...","tier":2,"program":{"target":"aiRisk","join":0.4,"joinValue":"security","costPer":300,"effects":{"reemploy":0.2,"belonging":0.02},"hypothesis":["reemploy"]},"deltas":{"aiTax":5},"unmodeled":"..."}`;
 
 type Body = {
   idea?: { title?: string; summary?: string };
