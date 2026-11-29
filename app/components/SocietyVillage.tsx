@@ -21,12 +21,22 @@ export default function SocietyVillage({
   onPick,
   meId = null,
   live = false,
+  fill = false,
+  tint = null,
+  markers = null,
+  centerMarker = null,
+  onZoneTap,
 }: {
   spec: SocietySpec;
   result: SocietyResult;
   onPick: (c: Citizen) => void;
   meId?: number | null;
   live?: boolean; // 통치 게임: 한 해씩 늘어나는 결과를 이어서 보여줌
+  fill?: boolean; // 전체화면 게임
+  tint?: string | null; // 계절 색감
+  markers?: Record<string, string> | null; // 계층 이름 → 동네 위 아이콘 (위기)
+  centerMarker?: string | null;
+  onZoneTap?: (cls: string | "center") => void;
 }) {
   // 사람·동네 구성은 같은 사회(spec)에서 바뀌지 않는다. live에선 이걸 고정해야
   // 해마다 마을이 처음부터 다시 그려지지 않는다.
@@ -71,9 +81,11 @@ export default function SocietyVillage({
       else if (darkLv === "erupt") Object.assign(mood, { sign: "불 꺼진 거리", signColor: "#555a70" });
       else if (lv("trap") === "erupt") Object.assign(mood, { sign: "일해도 손해", signColor: "#8a7a5a" });
       else if (lv("rehire")) Object.assign(mood, { sign: "다시 일터로", signColor: "#2f9e5b" });
+      const mk = cls ? markers?.[cls] : undefined;
+      if (mk) Object.assign(mood, { marker: mk, highlight: true });
       return mood;
     },
-    [crisesByYear, spec],
+    [crisesByYear, spec, markers],
   );
   const centerMood = useCallback(
     (y: number): CenterMood => {
@@ -83,6 +95,7 @@ export default function SocietyVillage({
         treasury: Math.max(0, Math.min(1, (P.fiscalBalance + 0.08) / 0.12)),
         closed: P.fiscalBalance < -0.06,
         festival: P.support >= 0.6,
+        notice: P.shortage >= 0.3 ? "물자 부족 · 배급 줄" : undefined,
       };
     },
     [result],
@@ -136,6 +149,12 @@ export default function SocietyVillage({
       live={live}
       zoneMood={zoneMood}
       centerMood={centerMood}
+      fill={fill}
+      tint={tint}
+      centerMarker={centerMarker}
+      onZoneTap={
+        onZoneTap ? (z) => onZoneTap(z === "center" ? "center" : spec.classes[z]?.name ?? "center") : undefined
+      }
       onPick={(id) => {
         const c = result.citizens[id];
         if (c) onPick(c);

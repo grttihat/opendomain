@@ -29,9 +29,16 @@ export type VillageStatus = {
 };
 export type VillageEvent = { tick: number; personId: number; bubble: string };
 // 동네 연출 (가상사회 게임): 어두워짐(실업), 피켓(파업·시위), 표지판(사건)
-export type ZoneMood = { dark?: number; picket?: boolean; sign?: string; signColor?: string };
+export type ZoneMood = {
+  dark?: number;
+  picket?: boolean;
+  sign?: string;
+  signColor?: string;
+  marker?: string; // 동네 위에 떠 있는 큰 아이콘 (예: 🔴 위기) — 탭 유도
+  highlight?: boolean; // 테두리가 맥박치듯 빛남
+};
 // 가운데 건물 연출: 금고(0~1), 공공시설 축소, 축제
-export type CenterMood = { treasury?: number; closed?: boolean; festival?: boolean };
+export type CenterMood = { treasury?: number; closed?: boolean; festival?: boolean; notice?: string };
 export type VillageLegend = { icon: string; color: string; label: string; n: number };
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -255,6 +262,10 @@ export default function Village2D({
   live = false,
   zoneMood,
   centerMood,
+  fill = false,
+  tint = null,
+  onZoneTap,
+  centerMarker = null,
 }: {
   people: VillagePerson[];
   segments: string[];
@@ -272,6 +283,10 @@ export default function Village2D({
   live?: boolean; // 게임: 결과가 한 해씩 늘어날 때 처음부터 다시 재생하지 않고 최신 해로
   zoneMood?: (segIndex: number, tick: number) => ZoneMood;
   centerMood?: (tick: number) => CenterMood;
+  fill?: boolean; // 게임 전체화면: 부모 크기에 맞춰 그리고, 재생 컨트롤·범례를 숨긴다
+  tint?: string | null; // 계절 색감 (rgba)
+  onZoneTap?: (segIndex: number | "center") => void;
+  centerMarker?: string | null; // 시청 위 아이콘 (나라 전체 위기)
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -294,6 +309,11 @@ export default function Village2D({
   liveRef.current = live;
   const ticksRef = useRef(ticks);
   ticksRef.current = ticks;
+  const tintRef = useRef(tint);
+  tintRef.current = tint;
+  const centerMarkerRef = useRef(centerMarker);
+  centerMarkerRef.current = centerMarker;
+  const offsetRef = useRef({ x: 0, y: 0 });
 
   // 표본: 사건 주인공을 먼저 넣고, 나머지는 그룹 비율대로.
   const sample = useMemo(() => {
@@ -443,9 +463,22 @@ export default function Village2D({
 
     const resize = () => {
       const cssW = wrap.clientWidth;
+      const dpr = window.devicePixelRatio || 1;
+      if (fill) {
+        // 화면을 꽉 채우되 지도는 잘리지 않게(contain), 남는 곳은 잔디색
+        const cssH = wrap.clientHeight || cssW * (H / W);
+        const scale = Math.min(cssW / W, cssH / H);
+        scaleRef.current = scale;
+        offsetRef.current = { x: (cssW - W * scale) / 2, y: (cssH - H * scale) / 2 };
+        canvas.style.width = `${cssW}px`;
+        canvas.style.height = `${cssH}px`;
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssH * dpr);
+        return;
+      }
       const scale = cssW / W;
       scaleRef.current = scale;
-      const dpr = window.devicePixelRatio || 1;
+      offsetRef.current = { x: 0, y: 0 };
       canvas.style.width = `${cssW}px`;
       canvas.style.height = `${H * scale}px`;
       canvas.width = Math.round(cssW * dpr);
@@ -525,7 +558,13 @@ export default function Village2D({
       // 그리기
       const scale = scaleRef.current;
       const dpr = window.devicePixelRatio || 1;
-      ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
+      const off = offsetRef.current;
+      if (fill) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.fillStyle = "#3f6b34";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      ctx.setTransform(scale * dpr, 0, 0, scale * dpr, off.x * dpr, off.y * dpr);
       ctx.imageSmoothingEnabled = false;
       if (mapRef.current) ctx.drawImage(mapRef.current, 0, 0);
 
@@ -548,6 +587,12 @@ export default function Village2D({
           if (m.dark && m.dark > 0) {
             ctx.fillStyle = `rgba(8,10,28,${Math.min(0.6, m.dark * 0.6)})`;
             ctx.fillRect(z.x, z.y, z.w, z.h);
+          }
+          if (m.highlight) {
+            const a = 0.35 + 0.35 * Math.sin(now / 220);
+            ctx.strokeStyle = `rgba(255,90,90,${a})`;
+            ctx.lineWidth = 2;
+            ctx.strokeRect(z.x + 2, z.y + 2, z.w - 4, z.h - 4);
           }
           if (m.sign) {
             ctx.font = "bold 7px sans-serif";
@@ -572,12 +617,14 @@ export default function Village2D({
           ctx.fillStyle = fill < 0.3 ? "#e0453a" : fill < 0.6 ? "#f0b43a" : "#f6d365";
           ctx.fillRect(SHOP.x + 7, SHOP.y - 8, (bw - 2) * fill, 4);
         }
-        if (cm.closed) {
-          ctx.fillStyle = "#e0453a";
-          ctx.fillRect(SHOP.x + SHOP.w / 2 - 22, SHOP.y + SHOP.h - 30, 44, 10);
-          ctx.fillStyle = "#ffffff";
+        const notice = cm.notice ?? (cm.closed ? "공공시설 축소" : null);
+        if (notice) {
           ctx.font = "bold 6.5px sans-serif";
-          ctx.fillText("공공시설 축소", SHOP.x + SHOP.w / 2, SHOP.y + SHOP.h - 25);
+          const nw = ctx.measureText(notice).width + 8;
+          ctx.fillStyle = "#e0453a";
+          ctx.fillRect(SHOP.x + SHOP.w / 2 - nw / 2, SHOP.y + SHOP.h - 30, nw, 10);
+          ctx.fillStyle = "#ffffff";
+          ctx.fillText(notice, SHOP.x + SHOP.w / 2, SHOP.y + SHOP.h - 25);
         }
         if (cm.festival) {
           const colors = ["#ff5a5a", "#ffd84b", "#4be08a", "#8fd3ff", "#ff9bd6"];
@@ -588,6 +635,22 @@ export default function Village2D({
             ctx.fillRect(fx, fy, 2, 2);
           }
         }
+      }
+
+      // 동네·시청 위 큰 아이콘 (위기) — 살짝 떠오르내리며 탭을 유도
+      if (zm) {
+        segments.forEach((_, i) => {
+          const m = zm(i, tk);
+          if (!m.marker) return;
+          const z = zones[i];
+          const bobY = Math.sin(now / 300 + i) * 2;
+          ctx.font = "14px sans-serif";
+          ctx.fillText(m.marker, z.x + z.w / 2, z.y + z.h / 2 + bobY);
+        });
+      }
+      if (centerMarkerRef.current) {
+        ctx.font = "14px sans-serif";
+        ctx.fillText(centerMarkerRef.current, SHOP.x + SHOP.w / 2, SHOP.y - 18 + Math.sin(now / 300) * 2);
       }
 
       // 동네 표지판
@@ -650,6 +713,12 @@ export default function Village2D({
         }
       }
 
+      // 계절 색감
+      if (tintRef.current) {
+        ctx.fillStyle = tintRef.current;
+        ctx.fillRect(0, 0, W, H);
+      }
+
       // 말풍선 (맨 위에)
       for (const ag of agentsRef.current) {
         if (!ag.bubble || ag.mode === "gone") continue;
@@ -675,13 +744,14 @@ export default function Village2D({
       cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [segments, centerName, layout]);
+  }, [segments, centerName, layout, fill]);
 
   const onTap = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const scale = scaleRef.current;
-    const wx = (e.clientX - rect.left) / scale;
-    const wy = (e.clientY - rect.top) / scale;
+    const off = offsetRef.current;
+    const wx = (e.clientX - rect.left - off.x) / scale;
+    const wy = (e.clientY - rect.top - off.y) / scale;
     let best: Agent | null = null;
     let bestD = 14;
     for (const ag of agentsRef.current) {
@@ -692,10 +762,33 @@ export default function Village2D({
         best = ag;
       }
     }
-    if (best) onPick(best.person.id);
+    if (best) {
+      onPick(best.person.id);
+      return;
+    }
+    if (!onZoneTap) return;
+    if (wx >= SHOP.x && wx <= SHOP.x + SHOP.w && wy >= SHOP.y - 24 && wy <= SHOP.y + SHOP.h) {
+      onZoneTap("center");
+      return;
+    }
+    const zi = layout.segZones.findIndex((z) => z && wx >= z.x && wx <= z.x + z.w && wy >= z.y && wy <= z.y + z.h);
+    if (zi >= 0) onZoneTap(zi);
   };
 
   const legendRows = useMemo(() => legend(tick), [legend, tick]);
+
+  if (fill) {
+    return (
+      <div ref={wrapRef} className="absolute inset-0 overflow-hidden">
+        <canvas
+          ref={canvasRef}
+          onPointerUp={onTap}
+          className="block touch-manipulation"
+          style={{ imageRendering: "pixelated" }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-2">

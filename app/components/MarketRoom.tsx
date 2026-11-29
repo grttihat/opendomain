@@ -247,6 +247,7 @@ export default function MarketRoom({
           onInvent={onInvent}
           incoming={incoming}
           onIncomingDone={onIncomingDone}
+          onCloseRoom={onClose}
         />
       ) : (
       <div className="flex-1 overflow-y-auto px-4 pb-10">

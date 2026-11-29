@@ -18,6 +18,7 @@ import SocietyVillage, { OPPOSE, SUPPORT } from "./SocietyVillage";
 import SocietyGame from "./SocietyGame";
 import { splitSummary } from "@/lib/sim/societyGame";
 import type { IncomingIdea } from "@/lib/sim/societyCrisis";
+import { SCENARIOS } from "@/lib/sim/societyPresets";
 import { Bar, Section } from "./MarketRoom";
 
 // 가상 사회 — 제도·사상 아이디어를 정책 레버로 옮기고, 같은 시민들이
@@ -34,12 +35,14 @@ export default function SocietyPanel({
   onInvent,
   incoming = null,
   onIncomingDone,
+  onCloseRoom,
 }: {
   initialIdea: string;
   presetSpec?: SocietySpec | null; // 미리 만든 설정으로 시작 (데모·테스트용)
   onInvent?: (q: { crisisTitle: string; problem: string }) => void;
   incoming?: IncomingIdea | null;
   onIncomingDone?: () => void;
+  onCloseRoom?: () => void;
 }) {
   const { apiHeaders } = useIdea();
   const [idea, setIdea] = useState(initialIdea);
@@ -51,6 +54,14 @@ export default function SocietyPanel({
   const [citizen, setCitizen] = useState<Citizen | null>(null);
   const [citizenLast, setCitizenLast] = useState(0); // 시민 상세에서 볼 마지막 해 index
   const [mode, setMode] = useState<"game" | "sandbox">("game");
+  const [followId, setFollowId] = useState<number | null>(null); // 게임에서 따라가는 주민
+  const [customOpen, setCustomOpen] = useState(false);
+  const startScenario = (next: SocietySpec) => {
+    setSpec(next);
+    setOverrides({});
+    setFollowId(null);
+    setMode("game");
+  };
   const [ai, setAi] = useState<AiSpeed>("normal");
   const [showAllLevers, setShowAllLevers] = useState(false);
 
@@ -66,7 +77,7 @@ export default function SocietyPanel({
       });
       const data = (await res.json()) as { spec?: SocietySpec; error?: string };
       if (!res.ok || !data.spec) throw new Error(data.error ?? `요청 실패 (${res.status})`);
-      setSpec(data.spec);
+      startScenario(data.spec);
       setOverrides({});
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -94,28 +105,74 @@ export default function SocietyPanel({
     <>
       <div className="flex-1 overflow-y-auto px-4 pb-10">
         <div className="mx-auto flex max-w-[560px] flex-col gap-3">
-          {/* 아이디어 입력 */}
-          <div className="flex flex-col gap-2 rounded-[28px] bg-white/[0.08] p-3">
-            <textarea
-              value={idea}
-              onChange={(e) => setIdea(e.target.value)}
-              rows={3}
-              placeholder="검증할 제도·사상을 적어주세요 (예: 모든 기업 이익의 30%를 시민에게 배당하되, 창업과 경영의 자율은 유지하는 공화제)"
-              className="w-full resize-none rounded-2xl bg-black/70 px-4 py-3 text-[14px] text-text-primary placeholder:text-text-muted focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={build}
-              disabled={!idea.trim() || loading}
-              className="rounded-full bg-white/[0.22] py-2.5 text-[14px] font-medium text-text-primary hover:bg-white/[0.3] disabled:opacity-40"
-            >
-              {loading ? "사회 만드는 중…" : spec ? "사회 다시 만들기" : "사회 만들기"}
-            </button>
-            {err && <p className="px-2 text-[12px] text-red-300">{err}</p>}
-          </div>
+          {/* 시작 사회 고르기 — 고르면 바로 취임 첫날 마을로 */}
+          {!spec && (
+            <>
+              <div className="px-1 pt-1">
+                <p className="text-[20px] font-medium text-text-primary">어떤 사회에서 시작할까요?</p>
+                <p className="text-[13px] text-text-secondary">고르면 바로 취임 첫날이에요.</p>
+              </div>
+              {SCENARIOS.map((sc) => (
+                <button
+                  key={sc.id}
+                  type="button"
+                  onClick={() => startScenario(sc.spec)}
+                  className="flex gap-3 rounded-[24px] bg-white/[0.06] p-4 text-left transition-colors hover:bg-white/[0.12]"
+                >
+                  <span className="text-[30px] leading-none">{sc.emoji}</span>
+                  <span className="flex flex-col gap-1">
+                    <span className="text-[15px] font-medium text-text-primary">{sc.title}</span>
+                    <span className="text-[12px] leading-relaxed text-text-secondary">{sc.blurb}</span>
+                    <span className="text-[12px] text-red-300/90">다가오는 일: {sc.threat}</span>
+                  </span>
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setCustomOpen((v) => !v)}
+                className="flex gap-3 rounded-[24px] border border-dashed border-white/20 p-4 text-left hover:bg-white/[0.06]"
+              >
+                <span className="text-[30px] leading-none">✏️</span>
+                <span className="flex flex-col gap-1">
+                  <span className="text-[15px] font-medium text-text-primary">직접 만들기</span>
+                  <span className="text-[12px] text-text-secondary">
+                    출발하고 싶은 사회를 글로 쓰면 AI가 계층·제도·다가올 일을 설정해요.
+                  </span>
+                </span>
+              </button>
+              {customOpen && (
+                <div className="flex flex-col gap-2 rounded-[28px] bg-white/[0.08] p-3">
+                  <textarea
+                    value={idea}
+                    onChange={(e) => setIdea(e.target.value)}
+                    rows={3}
+                    placeholder="예: 1990년대 동유럽처럼 계획경제에서 막 시장을 열기 시작한 나라. 실업이 늘고 연금이 무너지고 있다."
+                    className="w-full resize-none rounded-2xl bg-black/70 px-4 py-3 text-[14px] text-text-primary placeholder:text-text-muted focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={build}
+                    disabled={!idea.trim() || loading}
+                    className="rounded-full bg-white/[0.22] py-2.5 text-[14px] font-medium text-text-primary hover:bg-white/[0.3] disabled:opacity-40"
+                  >
+                    {loading ? "사회 만드는 중…" : "이 사회로 시작"}
+                  </button>
+                  {err && <p className="px-2 text-[12px] text-red-300">{err}</p>}
+                </div>
+              )}
+            </>
+          )}
 
           {spec && (
-            <div className="flex gap-1 rounded-full bg-white/[0.06] p-1">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSpec(null)}
+                className="shrink-0 rounded-full bg-white/[0.06] px-3 py-2 text-[12px] text-text-secondary hover:bg-white/[0.14]"
+              >
+                ← 사회 고르기
+              </button>
+            <div className="flex flex-1 gap-1 rounded-full bg-white/[0.06] p-1">
               {(
                 [
                   { k: "game", label: "통치 게임" },
@@ -134,12 +191,17 @@ export default function SocietyPanel({
                 </button>
               ))}
             </div>
+            </div>
           )}
 
           {spec && mode === "game" && <SocietyGame
               key={JSON.stringify(spec)}
               spec={spec}
               onPick={pick}
+              followId={followId}
+              onExit={() => setSpec(null)}
+              onSandbox={() => setMode("sandbox")}
+              onClose={onCloseRoom}
               onInvent={onInvent}
               incoming={incoming}
               onIncomingDone={onIncomingDone}
@@ -429,12 +491,24 @@ export default function SocietyPanel({
 
       {/* 시민 상세 */}
       {citizen && (
-        <div className="absolute inset-0 z-10 flex items-end bg-black/60" onClick={() => setCitizen(null)}>
+        <div className="fixed inset-0 z-[70] flex items-end bg-black/60" onClick={() => setCitizen(null)}>
           <div
             className="safe-bottom max-h-[80%] w-full overflow-y-auto rounded-t-[28px] bg-[#141414] p-5"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mx-auto flex max-w-[560px] flex-col gap-3">
+              {mode === "game" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFollowId(citizen.id);
+                    setCitizen(null);
+                  }}
+                  className="self-start rounded-full bg-amber-300/15 px-3 py-1.5 text-[12px] text-amber-200 hover:bg-amber-300/25"
+                >
+                  {followId === citizen.id ? "★ 따라가는 중" : "★ 이 사람의 삶 따라가기"}
+                </button>
+              )}
               <div className="flex items-baseline gap-2">
                 <span className="text-[17px] font-medium text-text-primary">{citizen.name}</span>
                 <span className="text-[12px] text-text-muted">{citizen.cls}</span>

@@ -1,31 +1,34 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useIdea } from "../state/IdeaContext";
 import { apiPath } from "@/lib/apiPath";
 import {
   AI_SPEED,
-  AI_WAVES,
   LEVER_META,
+  SHOCK_KIND_LABEL,
   simulateSociety,
   type AiSpeed,
   type Citizen,
   type Levers,
+  type Shock,
+  type SocietyResult,
   type SocietySpec,
 } from "@/lib/sim/society";
 import {
+  ELECTION_YEARS,
   GAME_YEARS,
+  VALUE_LENSES,
   checkDefeat,
   endingTitle,
   evalGoals,
   makeCtx,
   movedKeys,
-  pickMe,
-  riskLabel,
-  splitSummary,
-  upcomingWave,
+  nextElection,
+  upcomingShock,
   voice,
   type Defeat,
+  type ValueLens,
 } from "@/lib/sim/societyGame";
 import {
   BASIC_CARDS as BASIC,
@@ -38,55 +41,113 @@ import {
   type IncomingIdea,
   type InventedCardData,
 } from "@/lib/sim/societyCrisis";
-import { Section } from "./MarketRoom";
 import SocietyVillage from "./SocietyVillage";
 
-// 통치자 게임 — 브리핑(공약·나·AI 물결·아무것도 안 하면) → 해마다 마을을 지켜보고
-// 위기에 대응하고 연말에 방향 하나를 고른다 → 엔딩. 레버는 카드 뒤에 숨는다.
+// 통치 게임 — 마을이 화면 전체다. 정보와 선택은 그 위에 얹힌다:
+//   위: HUD(목표 게이지·연도·선거·다가오는 충격)
+//   마을 위: 위기가 터진 동네에 🔴, 동네를 탭하면 그 동네 이야기
+//   아래: 보고·발명·1년 보내기 버튼, 선택은 아래에서 올라오는 시트
+//   해가 넘어가면 계절 색감이 흐르고, 소식은 토스트로 하나씩
 
-const DIFFICULTY: { k: AiSpeed; label: string }[] = [
+const MARK = ["", "▲", "▲▲", "▲▲▲"];
+const GOAL_SHORT: Record<string, string> = {
+  legit: "지지",
+  fiscal: "금고",
+  inclusion: "포용",
+  happiness: "행복",
+  liberty: "자유",
+  vitality: "활력",
+};
+const SPEEDS: { k: AiSpeed; label: string }[] = [
   { k: "slow", label: "느림" },
   { k: "normal", label: "보통" },
   { k: "fast", label: "빠름" },
 ];
+const SEASONS = [
+  { name: "봄", tint: "rgba(255,190,220,0.10)" },
+  { name: "여름", tint: "rgba(255,235,120,0.08)" },
+  { name: "가을", tint: "rgba(255,140,50,0.14)" },
+  { name: "겨울", tint: "rgba(170,205,255,0.20)" },
+];
+const LEVEL_ICON: Record<Crisis["level"], string> = { omen: "🟡", warn: "🟠", erupt: "🔴", good: "🎉" };
+const pctS = (x: number) => `${Math.round(x * 100)}%`;
+const shockLine = (s: Shock) => `${MARK[s.power]} ${SHOCK_KIND_LABEL[s.kind]}: ${s.name}${s.target ? ` — ${s.target}` : ""}`;
 
-const WAVE_MARK = ["", "▲", "▲▲", "▲▲▲"];
-const man = (n: number) => `${Math.round(n).toLocaleString()}만원`;
+type Toast = { id: number; icon: string; text: string };
+
+// 아래에서 올라오는 시트 — 컴포넌트 밖에 둬야 다시 그릴 때마다 애니메이션이 반복되지 않는다
+function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  return (
+    <div className="absolute inset-0 z-30 flex items-end" onClick={onClose}>
+      <div
+        className="safe-bottom sg-up max-h-[72%] w-full overflow-y-auto rounded-t-[28px] bg-[#141414]/95 p-4 backdrop-blur"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mx-auto flex max-w-[560px] flex-col gap-2">
+          <div className="mx-auto mb-1 h-1 w-10 rounded-full bg-white/20" />
+          <p className="text-[15px] font-medium text-text-primary">{title}</p>
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}
+type SheetKind = "decide" | "crisis" | "report" | "zone" | "detail" | "menu" | null;
 
 export default function SocietyGame({
   spec,
   onPick,
+  followId = null,
+  onExit,
+  onSandbox,
+  onClose,
   onInvent,
   incoming = null,
   onIncomingDone,
 }: {
   spec: SocietySpec;
   onPick: (c: Citizen, years: number) => void;
-  onInvent?: (q: { crisisTitle: string; problem: string }) => void; // 사고확장기로 가기
-  incoming?: IncomingIdea | null; // 사고확장기에서 가져온 아이디어
+  followId?: number | null;
+  onExit?: () => void; // 다른 사회 고르기
+  onSandbox?: () => void; // 자유 실험으로
+  onClose?: () => void; // 가상검증 닫기
+  onInvent?: (q: { crisisTitle: string; problem: string }) => void;
+  incoming?: IncomingIdea | null;
   onIncomingDone?: () => void;
 }) {
   const { apiHeaders } = useIdea();
-  const [phase, setPhase] = useState<"brief" | "play" | "end">("brief");
+  const [phase, setPhase] = useState<"value" | "play" | "end">("value");
+  const [lens, setLens] = useState<ValueLens>("rawls");
   const [ai, setAi] = useState<AiSpeed>("normal");
-  const [meCls, setMeCls] = useState<string | null>(null);
   const [schedule, setSchedule] = useState<Levers[]>([]);
-  const [lv, setLv] = useState<Levers>(spec.baseline); // 다음 해에 적용될 레버
+  const [lv, setLv] = useState<Levers>(spec.baseline);
   const [log, setLog] = useState<{ year: number; title: string; from: Levers; to: Levers }[]>([]);
-  const [responded, setResponded] = useState(false); // 올해 위기에 대응했나
-  const [yearEndDone, setYearEndDone] = useState(false); // 올해 방향을 골랐나
+  const [responded, setResponded] = useState(false);
   const [defeat, setDefeat] = useState<Defeat>(null);
-  // 발명한 카드 — 판이 바뀌어도 덱에 남는다
+  const [sheet, setSheet] = useState<SheetKind>(null);
+  const [zoneCls, setZoneCls] = useState<string | null>(null);
+  const [season, setSeason] = useState<number | null>(null); // 해가 넘어가는 중
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [pendingEnd, setPendingEnd] = useState(false);
+  const toastId = useRef(0);
   const [deck, setDeck] = useState<InventedCardData[]>([]);
   const [translating, setTranslating] = useState<string | null>(null);
-  const [translateErr, setTranslateErr] = useState<string | null>(null);
+
+  const pushToast = (icon: string, text: string) =>
+    setToasts((t) => [...t, { id: ++toastId.current, icon, text }]);
+
+  // 토스트는 하나씩 2.4초
+  useEffect(() => {
+    if (toasts.length === 0 || season !== null) return;
+    const id = window.setTimeout(() => setToasts((t) => t.slice(1)), 2400);
+    return () => window.clearTimeout(id);
+  }, [toasts, season]);
 
   // 사고확장기에서 아이디어를 들고 돌아오면 번역기로 카드를 만든다
   useEffect(() => {
     if (!incoming) return;
     let alive = true;
     setTranslating(incoming.title);
-    setTranslateErr(null);
     fetch(apiPath("/api/society-card"), {
       method: "POST",
       headers: apiHeaders(),
@@ -99,9 +160,12 @@ export default function SocietyGame({
       .then(async (res) => {
         const data = (await res.json()) as { card?: InventedCardData; error?: string };
         if (!res.ok || !data.card) throw new Error(data.error ?? `요청 실패 (${res.status})`);
-        if (alive) setDeck((d) => [...d, data.card!]);
+        if (alive) {
+          setDeck((d) => [...d, data.card!]);
+          pushToast("🧪", `새 카드 「${data.card!.title}」 — 다음 결정 때 쓸 수 있어요`);
+        }
       })
-      .catch((e) => alive && setTranslateErr(e instanceof Error ? e.message : String(e)))
+      .catch((e) => alive && pushToast("⚠️", `번역 실패: ${e instanceof Error ? e.message : String(e)}`))
       .finally(() => {
         if (alive) setTranslating(null);
         onIncomingDone?.();
@@ -112,394 +176,189 @@ export default function SocietyGame({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming]);
 
-  // 아무것도 하지 않은 10년 — 브리핑의 경고와 "활력" 목표의 기준
   const projection = useMemo(
     () => simulateSociety(spec, { ai, schedule: [spec.baseline], years: GAME_YEARS }),
     [spec, ai],
   );
-  const ctx = useMemo(() => makeCtx(spec, projection), [spec, projection]);
-  const meId = useMemo(() => (meCls ? pickMe(projection, meCls) : null), [projection, meCls]);
+  const opening = useMemo(() => simulateSociety(spec, { ai, schedule: [spec.baseline], years: 1 }), [spec, ai]);
+  const ctx = useMemo(() => makeCtx(spec, projection, lens), [spec, projection, lens]);
   const result = useMemo(
-    () =>
-      schedule.length > 0
-        ? simulateSociety(spec, { ai, schedule, years: schedule.length })
-        : null,
+    () => (schedule.length > 0 ? simulateSociety(spec, { ai, schedule, years: schedule.length }) : null),
     [spec, ai, schedule],
   );
-  const goals = useMemo(() => (result ? evalGoals(result, ctx) : null), [result, ctx]);
-  const played = schedule.length; // 지나간 해
-  const year = played + 1; // 다음에 맞을 해
-  const crises = useMemo<Crisis[]>(
-    () => (result ? detectCrises(result, spec, played) : []),
-    [result, spec, played],
-  );
+  const lastLv = schedule[schedule.length - 1] ?? spec.baseline;
+  const goals = useMemo(() => (result ? evalGoals(result, ctx, lastLv) : null), [result, ctx, lastLv]);
+  const played = schedule.length;
+  const year = played + 1;
+  const crises = useMemo<Crisis[]>(() => (result ? detectCrises(result, spec, played) : []), [result, spec, played]);
   const crisis = topCrisis(crises);
-  const promised = LEVER_META.filter((m) => Math.abs(spec.policy[m.key] - spec.baseline[m.key]) > 1e-6);
-  const { main: summary, missing } = splitSummary(spec.policySummary);
+  const needCrisis = Boolean(crisis) && !responded;
+  const meId = followId;
+  const hasAi = spec.shocks.some((s) => s.kind === "ai");
+  const shock = upcomingShock(spec, year);
+  const nextShock = upcomingShock(spec, year + 1);
+  const election = nextElection(year);
+  const P = result?.policy[played - 1];
+  const B = result?.baseline[played - 1];
 
-  const start = () => {
+  const begin = (l: ValueLens) => {
+    setLens(l);
     setSchedule([]);
     setLv(spec.baseline);
     setLog([]);
     setResponded(false);
-    setYearEndDone(false);
     setDefeat(null);
+    setPendingEnd(false);
+    setToasts([]);
     setPhase("play");
+    setSheet("report"); // 첫날엔 보좌관 보고부터
   };
+
+  // 한 해를 보낸다 — 계절이 흐르고, 겨울에 소식이 토스트로 온다
+  const runYear = (nextLv: Levers) => {
+    const next = [...schedule, nextLv];
+    const prevP = P;
+    setSchedule(next);
+    setResponded(false);
+    setSheet(null);
+    const r = simulateSociety(spec, { ai, schedule: next, years: next.length });
+    const d = next.length >= 3 ? checkDefeat(r) : null;
+    setSeason(0);
+    let k = 0;
+    const tick = window.setInterval(() => {
+      k++;
+      if (k < SEASONS.length) {
+        setSeason(k);
+        return;
+      }
+      window.clearInterval(tick);
+      setSeason(null);
+      announce(r, next.length, prevP);
+      if (d) setDefeat(d);
+      if (d || next.length >= GAME_YEARS) setPendingEnd(true);
+    }, 650);
+  };
+
+  const announce = (r: SocietyResult, y: number, prevP: SocietyResult["policy"][number] | undefined) => {
+    const Pn = r.policy[y - 1];
+    const hit = upcomingShock(spec, y);
+    if (hit) pushToast("🌊", `${shockLine(hit)}이(가) 덮쳤어요`);
+    for (const c of detectCrises(r, spec, y).filter((c) => c.level !== "omen").slice(0, 4)) {
+      pushToast(LEVEL_ICON[c.level], `${c.title}${c.level === "warn" ? " 경고" : ""} · ${c.cause}`);
+    }
+    if (prevP) {
+      const ds = Math.round((Pn.support - prevP.support) * 100);
+      if (Math.abs(ds) >= 3) pushToast(ds > 0 ? "📈" : "📉", `지지 ${ds > 0 ? "+" : ""}${ds}%p → ${pctS(Pn.support)}`);
+      const df = (Pn.fiscalBalance - prevP.fiscalBalance) * 100;
+      if (Math.abs(df) >= 1) pushToast("🏦", `금고 ${df > 0 ? "+" : ""}${df.toFixed(1)}%p`);
+    }
+    if (meId !== null && r.citizens[meId]) {
+      pushToast("★", `${r.citizens[meId].name}: “${voice(r.citizens[meId], y)}”`);
+    }
+    if (ELECTION_YEARS.includes(y) && y >= 3) pushToast("🗳️", `${y}년차 선거 — 반대 ${pctS(Pn.oppose)}`);
+  };
+
+  useEffect(() => {
+    if (pendingEnd && toasts.length === 0 && season === null) {
+      setPendingEnd(false);
+      setPhase("end");
+      setSheet(null);
+    }
+  }, [pendingEnd, toasts, season]);
+
   const choose = (card: Card, source: "crisis" | "yearEnd") => {
     const to = card.apply(lv);
     const title = source === "crisis" && crisis ? `${crisis.title} → ${card.title}` : card.title;
     setLog((l) => [...l, { year, title, from: lv, to }]);
     setLv(to);
-    if (source === "crisis") setResponded(true);
-    else setYearEndDone(true);
-  };
-  const advance = () => {
-    const next = [...schedule, lv];
-    setSchedule(next);
-    setResponded(false);
-    setYearEndDone(false);
-    const r = simulateSociety(spec, { ai, schedule: next, years: next.length });
-    // 첫 2년은 배우는 구간 — 위기는 와도 게임 오버는 없다
-    const d = next.length >= 3 ? checkDefeat(r) : null;
-    if (d) setDefeat(d);
-    if (d || next.length >= GAME_YEARS) setPhase("end");
-  };
-
-  // --- 브리핑 -----------------------------------------------------------------
-  if (phase === "brief") {
-    const P = projection.baseline;
-    const last = P[GAME_YEARS - 1];
-    const me = meId !== null ? projection.citizens[meId] : null;
-    const poorEnd = (() => {
-      const g = projection.citizens.filter((c) => c.cls === ctx.poorest && c.emigratedYear === null);
-      return g.reduce((s, c) => s + c.baseWellbeing[GAME_YEARS - 1], 0) / Math.max(1, g.length);
-    })();
-    return (
-      <div className="flex flex-col gap-3">
-        <Section title={`당신은 「${spec.policyName}」을 공약으로 당선됐습니다`}>
-          <p className="text-[13px] leading-relaxed text-text-secondary">{summary}</p>
-          {missing && (
-            <p className="rounded-xl bg-amber-400/10 px-3 py-2 text-[12px] leading-relaxed text-amber-200/90">
-              ⚠ 이 시뮬레이션이 보지 못하는 것 — {missing}
-            </p>
-          )}
-          {promised.length > 0 && (
-            <div className="flex flex-col gap-1 text-[12px] text-text-secondary">
-              <span className="text-text-muted">공약 (10년 안에 이루어야 할 상태)</span>
-              {promised.map((m) => (
-                <span key={m.key}>
-                  {m.label}: {m.fmt(spec.baseline[m.key])} → <span className="text-text-primary">{m.fmt(spec.policy[m.key])}</span>
-                </span>
-              ))}
-            </div>
-          )}
-        </Section>
-
-        <Section title="당신은 누구인가요?">
-          <div className="flex flex-col gap-2">
-            {spec.classes.map((c) => {
-              const group = projection.citizens.filter((x) => x.cls === c.name);
-              const sorted = group.map((x) => x.income[0]).sort((a, b) => a - b);
-              const med = sorted[Math.floor(sorted.length / 2)] ?? 0;
-              const ratio = c.share >= 0.1 ? `10명 중 ${Math.round(c.share * 10)}명` : `100명 중 ${Math.max(1, Math.round(c.share * 100))}명`;
-              const risk = riskLabel(c.aiExposure);
-              const on = meCls === c.name;
-              return (
-                <button
-                  key={c.name}
-                  type="button"
-                  onClick={() => setMeCls(c.name)}
-                  className={`flex flex-col gap-0.5 rounded-2xl px-4 py-3 text-left transition-colors ${
-                    on ? "bg-white/[0.18] ring-1 ring-white/40" : "bg-white/[0.05] hover:bg-white/[0.1]"
-                  }`}
-                >
-                  <span className="flex justify-between text-[13px] text-text-primary">
-                    <span>{c.name}</span>
-                    <span className="text-text-muted">{ratio}</span>
-                  </span>
-                  <span className="text-[12px] text-text-secondary">
-                    월 실수령 약 {man(med / 12)} · AI 대체 위험{" "}
-                    <span className={risk === "높음" ? "text-red-300" : risk === "보통" ? "text-amber-200" : "text-emerald-300"}>
-                      {risk}
-                      {risk === "높음" && " ▲"}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </Section>
-
-        <Section title="다가오는 AI 물결">
-          <div className="flex gap-1 rounded-full bg-white/[0.06] p-1">
-            {DIFFICULTY.map((d) => (
-              <button
-                key={d.k}
-                type="button"
-                onClick={() => setAi(d.k)}
-                className={`flex-1 rounded-full py-1.5 text-[13px] transition-colors ${
-                  ai === d.k ? "bg-white/[0.18] text-text-primary" : "text-text-muted hover:text-text-primary"
-                }`}
-              >
-                {d.label}
-              </button>
-            ))}
-          </div>
-          <p className="text-[11px] text-text-muted">AI가 얼마나 빨리 오나요? {AI_SPEED[ai].desc} (10년 평균). 빠르면 일자리는 더 흔들리지만, AI가 버는 돈도 커져요. 어느 쪽이 더 어려운지는 당신의 전략에 달렸어요.</p>
-          <ul className="flex flex-col gap-2">
-            {AI_WAVES.map((w) => (
-              <li key={w.year} className="flex items-baseline gap-3 text-[13px]">
-                <span className="w-10 shrink-0 text-text-muted">{w.year}년차</span>
-                <span className="w-8 shrink-0 text-red-300">{WAVE_MARK[w.power]}</span>
-                <span className="flex flex-col">
-                  <span className="text-text-primary">{w.name}</span>
-                  <span className="text-[11px] text-text-muted">
-                    {w.target} 일자리 · 이 사회 {projection.citizens.length}명 중 {P[w.year - 1]?.aiDisplaced ?? 0}명이 그해 일자리를 잃어요
-                  </span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </Section>
-
-        <Section title="아무것도 하지 않으면">
-          <ul className="flex flex-col gap-1 text-[13px] text-text-secondary">
-            {(() => {
-              const fall = P.findIndex((s, i) => i > 0 && s.oppose > 0.5 && P[i - 1].oppose > 0.5);
-              return (
-                <li>
-                  지지율 {Math.round(P[0].support * 100)}% →{" "}
-                  {fall >= 0 ? (
-                    <span className="text-red-300">{fall + 1}년차 정권 교체</span>
-                  ) : (
-                    <span>{GAME_YEARS}년차 {Math.round(last.support * 100)}%</span>
-                  )}
-                </li>
-              );
-            })()}
-            <li>
-              실업률 {(P[0].unemployment * 100).toFixed(1)}% →{" "}
-              <span className="text-red-300">{GAME_YEARS}년차 {(last.unemployment * 100).toFixed(1)}%</span>
-            </li>
-            <li>
-              불평등(지니) {P[0].gini.toFixed(2)} → <span className="text-red-300">{last.gini.toFixed(2)}</span>
-            </li>
-            <li>
-              {ctx.poorest}의 삶의 만족 {Math.round(ctx.poorestStart * 100)} →{" "}
-              <span className={poorEnd < ctx.poorestStart ? "text-red-300" : ""}>{Math.round(poorEnd * 100)}</span>
-            </li>
-            {me && (
-              <li className="mt-1 rounded-xl bg-white/[0.05] px-3 py-2 text-[12px]">
-                ★ 당신({me.name}, {me.cls}):{" "}
-                {me.aiDisplacedYears.length > 0
-                  ? `${me.aiDisplacedYears[0]}년차에 AI 때문에 일자리를 잃어요.`
-                  : me.unemployedYears.length > 0
-                    ? `${me.unemployedYears[0]}년차에 일자리를 잃어요.`
-                    : "일자리는 지켜요."}{" "}
-                월 실수령 {man(me.income[0] / 12)} → {man(me.income[GAME_YEARS - 1] / 12)}
-              </li>
-            )}
-          </ul>
-        </Section>
-
-        <Section title="승리 조건 — 10년 뒤 네 가지를 모두 지키세요">
-          <ul className="flex flex-col gap-1 text-[12px] text-text-secondary">
-            {evalGoals(projection, ctx).map((g) => (
-              <li key={g.key}>
-                <span className="text-text-primary">{g.label}</span> — {g.rule}
-              </li>
-            ))}
-          </ul>
-          <p className="text-[11px] text-text-muted">
-            해마다 마을을 지켜보다가, 위기가 터지면 대응하고 연말에 방향을 하나 고르세요. 위기는 조짐 → 경고 →
-            발생 순서로 와요. 반대가 2년 연속 과반이거나 재정 적자가 GDP 10%를 넘으면 게임이 끝나요. 첫 2년은 게임
-            오버가 없어요.
-          </p>
-        </Section>
-
-        <button
-          type="button"
-          onClick={start}
-          disabled={!meCls}
-          className="rounded-full bg-white/[0.22] py-3 text-[15px] font-medium text-text-primary hover:bg-white/[0.3] disabled:opacity-40"
-        >
-          {meCls ? "취임하기" : "먼저 당신이 누구인지 골라주세요"}
-        </button>
-      </div>
-    );
-  }
-
-  // --- 엔딩 -------------------------------------------------------------------
-  if (phase === "end" && result && goals) {
-    const ending = defeat ?? endingTitle(goals);
-    const me = meId !== null ? result.citizens[meId] : null;
-    return (
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1 rounded-[28px] bg-white/[0.08] p-5 text-center">
-          <span className="text-[12px] text-text-muted">
-            {defeat ? `${result.years}년차, 게임 오버` : `${GAME_YEARS}년 임기 종료`} · AI 속도{" "}
-            {DIFFICULTY.find((d) => d.k === ai)?.label}
-          </span>
-          <span className="text-[22px] font-medium text-text-primary">{ending.title}</span>
-          <span className="text-[13px] text-text-secondary">{ending.text}</span>
-        </div>
-
-        <Section title="승리 조건">
-          {goals.map((g) => (
-            <div key={g.key} className="flex items-baseline justify-between gap-2 text-[13px]">
-              <span className={g.ok ? "text-emerald-300" : "text-red-300"}>
-                {g.ok ? "✓" : "✗"} {g.label}
-              </span>
-              <span className="text-[12px] text-text-secondary">{g.now}</span>
-            </div>
-          ))}
-        </Section>
-
-        {me && (
-          <Section title={`★ 당신(${me.name})의 ${result.years}년`}>
-            <ul className="flex flex-col gap-1.5">
-              {Array.from({ length: result.years }, (_, i) => i + 1).map((y) => (
-                <li key={y} className="flex gap-3 text-[12px]">
-                  <span className="w-9 shrink-0 text-text-muted">{y}년</span>
-                  <span className="text-text-secondary">{voice(me, y)}</span>
-                </li>
-              ))}
-            </ul>
-          </Section>
-        )}
-
-        <Section title="당신의 결정">
-          <ul className="flex flex-col gap-1.5 text-[12px]">
-            {log.map((d, i) => {
-              const ks = movedKeys(d.from, d.to);
-              return (
-                <li key={i} className="flex gap-3">
-                  <span className="w-9 shrink-0 text-text-muted">{d.year}년</span>
-                  <span className="flex flex-col">
-                    <span className="text-text-secondary">{d.title}</span>
-                    {ks.length > 0 && (
-                      <span className="text-[11px] text-text-muted">
-                        {ks
-                          .map((k) => {
-                            const m = LEVER_META.find((x) => x.key === k)!;
-                            return `${m.label} ${m.fmt(d.from[k])}→${m.fmt(d.to[k])}`;
-                          })
-                          .join(", ")}
-                      </span>
-                    )}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        </Section>
-
-        <Section title="마을에서 다시 보기">
-          <SocietyVillage spec={spec} result={result} meId={meId} onPick={(c) => onPick(c, result.years)} />
-        </Section>
-
-        <button
-          type="button"
-          onClick={() => setPhase("brief")}
-          className="rounded-full bg-white/[0.22] py-3 text-[15px] font-medium text-text-primary hover:bg-white/[0.3]"
-        >
-          다시 도전하기
-        </button>
-      </div>
-    );
-  }
-
-  // --- 턴 ---------------------------------------------------------------------
-  const wave = upcomingWave(year);
-  const nextWave = upcomingWave(year + 1);
-  const me = result && meId !== null ? result.citizens[meId] : null;
-  const P = result?.policy[played - 1];
-  const B = result?.baseline[played - 1];
-  const needCrisis = Boolean(crisis) && !responded;
-  const options = yearEndOptions(spec, lv, result, Boolean(wave || nextWave));
-  const ready = !needCrisis && yearEndDone;
-  const thisYear = log.filter((d) => d.year === year);
-  const deckCards = deck.map((d, i) => cardFromInvented(d, i));
-
-  // 사고확장기에 넘길 문제 문장 — 엔진이 아는 사실만으로
-  const problemText = (target: Crisis | null) => {
-    const parts: string[] = [];
-    if (target) parts.push(`${target.title}: ${target.cause}.`);
-    else if (goals) {
-      const bad = goals.filter((g) => !g.ok).map((g) => `${g.label}(${g.now})`);
-      parts.push(bad.length ? `지켜지지 않는 목표: ${bad.join(", ")}.` : "모든 목표를 지키는 중.");
+    if (source === "crisis") {
+      setResponded(true);
+      setSheet(null);
+      pushToast("✅", `대응: ${card.title}`);
+    } else {
+      runYear(to);
     }
-    if (P) {
-      parts.push(
-        `${played}년차, 실업 ${Math.round(P.unemployment * 100)}%, 재정 ${(P.fiscalBalance * 100).toFixed(1)}%, 지지 ${Math.round(P.support * 100)}%.`,
-      );
-    }
-    const w = upcomingWave(year) ?? upcomingWave(year + 1);
-    if (w) parts.push(`곧 AI 물결: ${w.name}(${w.target}).`);
-    parts.push("AI가 일자리를 대체하는 사회에서, 금고를 지키면서 이 문제를 풀 해법은?");
-    return parts.join(" ");
   };
-  const inventButton = (target: Crisis | null) =>
-    onInvent ? (
-      <button
-        type="button"
-        onClick={() =>
-          onInvent({ crisisTitle: target?.title ?? `${played}년차 방향`, problem: problemText(target) })
-        }
-        className="rounded-2xl border border-dashed border-amber-300/40 px-4 py-3 text-left text-[13px] text-amber-200 hover:bg-amber-300/10"
-      >
-        💡 새 해법 발명하기 — 사고확장기로 가서 생각해보기
-        <span className="block text-[11px] text-text-muted">게임은 여기서 멈춰 있어요. 아이디어를 들고 돌아오면 카드가 돼요.</span>
-      </button>
-    ) : null;
 
-  // 게이지 4개 — 흰 줄이 목표선, 넘으면 초록
-  const gauges =
-    P && B && goals
-      ? [
-          { label: "지지", v: P.support, line: 0.5, ok: goals[0].ok, now: `${Math.round(P.support * 100)}%` },
-          {
-            label: "금고",
-            v: (P.fiscalBalance + 0.1) / 0.15,
-            line: 0.07 / 0.15,
-            ok: goals[1].ok,
-            now: `${P.fiscalBalance >= 0 ? "+" : ""}${(P.fiscalBalance * 100).toFixed(1)}%`,
-          },
-          {
-            label: "포용",
-            v: goals[2].ok ? 0.65 : 0.35,
-            line: 0.5,
-            ok: goals[2].ok,
-            now: goals[2].now.replace("만족 ", ""),
-          },
-          {
-            label: "활력",
-            v: (P.gdpPerCapita / B.gdpPerCapita - 0.9) / 0.2,
-            line: 0.5,
-            ok: goals[3].ok,
-            now: goals[3].now,
-          },
-        ]
-      : null;
-
-  // 1년 뒤 예상 — 이 카드를 고른 해와 그냥 버틴 해를 엔진으로 미리 돌려 본다.
-  // 경제를 몰라도 "이걸 하면 금고가 얼마나 줄고 지지가 얼마나 오르나"를 알 수 있게.
+  // --- 1년 뒤 예상 ------------------------------------------------------------
   const sim1 = (l: Levers) =>
     simulateSociety(spec, { ai, schedule: [...schedule, l], years: played + 1 }).policy[played];
-  const holdNext = sim1(lv);
   const preview = (c: Card) => {
+    const holdNext = sim1(lv);
     const n = sim1(c.apply(lv));
     const pp = (x: number) => Math.round(x * 1000) / 10;
     return [
       { k: "금고", d: pp(n.fiscalBalance - holdNext.fiscalBalance), good: 1 },
       { k: "지지", d: pp(n.support - holdNext.support), good: 1 },
       { k: "실업", d: pp(n.unemployment - holdNext.unemployment), good: -1 },
+      { k: "물자 부족", d: pp(n.shortage - holdNext.shortage), good: -1 },
     ].filter((x) => Math.abs(x.d) >= 0.5);
   };
 
-  const LEVEL_ICON: Record<Crisis["level"], string> = { omen: "🟡", warn: "🟠", erupt: "🔴", good: "🎉" };
+  // --- 사고확장기로 ------------------------------------------------------------
+  const problemText = (focus: string) => {
+    const parts: string[] = [`[${spec.policyName}]`, focus];
+    if (P) {
+      parts.push(
+        `${played}년차, 실업 ${pctS(P.unemployment)}, 재정 ${(P.fiscalBalance * 100).toFixed(1)}%, 지지 ${pctS(P.support)}${P.shortage > 0.05 ? `, 물자 부족 ${pctS(P.shortage)}` : ""}.`,
+      );
+    }
+    const s = shock ?? nextShock;
+    if (s) parts.push(`곧 ${SHOCK_KIND_LABEL[s.kind]}: ${s.name}.`);
+    parts.push(`좋은 사회의 기준은 "${VALUE_LENSES.find((l) => l.key === lens)!.title}". 금고를 지키면서 이 문제를 풀 해법은?`);
+    return parts.join(" ");
+  };
+  const invent = (title: string, focus: string) => onInvent?.({ crisisTitle: title, problem: problemText(focus) });
+  const generalFocus = () => {
+    if (crisis && needCrisis) return { title: crisis.title, focus: `${crisis.title}: ${crisis.cause}.` };
+    const bad = goals?.filter((g) => !g.ok).map((g) => `${g.label}(${g.now})`) ?? [];
+    return {
+      title: `${played}년차 방향`,
+      focus: bad.length ? `지켜지지 않는 목표: ${bad.join(", ")}.` : "지금 사회를 더 낫게 만들 다음 한 걸음은?",
+    };
+  };
 
+  // --- 마을 위 표시 -------------------------------------------------------------
+  const markers = useMemo(() => {
+    const m: Record<string, string> = {};
+    for (const c of crises) {
+      if (!c.cls) continue;
+      if (c.level === "erupt" && !(responded && crisis?.key === c.key)) m[c.cls] = "🔴";
+      else if (c.level === "warn" && !m[c.cls]) m[c.cls] = "🟠";
+    }
+    return m;
+  }, [crises, responded, crisis]);
+  const centerMarker =
+    needCrisis && crisis && !crisis.cls ? "🔴" : crises.some((c) => !c.cls && c.level === "warn") ? "🟠" : null;
+
+  const deckCards = deck.map((d, i) => cardFromInvented(d, i));
+  const options = yearEndOptions(spec, lv, result, shock ?? nextShock);
+
+  const gauges =
+    P && B && goals
+      ? goals.map((g, idx) => {
+          const v =
+            g.key === "legit"
+              ? P.support
+              : g.key === "fiscal"
+                ? (P.fiscalBalance + 0.1) / 0.15
+                : g.key === "vitality"
+                  ? (P.gdpPerCapita / B.gdpPerCapita - 0.9) / 0.2
+                  : g.ok
+                    ? 0.65
+                    : 0.35;
+          return {
+            key: g.key,
+            label: GOAL_SHORT[g.key],
+            v,
+            line: idx === 1 ? 0.07 / 0.15 : 0.5,
+            ok: g.ok,
+            now: g.now.replace(/^(만족|자유|지지|재정) /, ""),
+          };
+        })
+      : null;
+
+  // --- 조각들 -------------------------------------------------------------------
   const cardButton = (c: Card, source: "crisis" | "yearEnd") => (
     <button
       key={c.id}
@@ -519,9 +378,7 @@ export default function SocietyGame({
         {c.title}
       </span>
       <span className="text-[12px] leading-relaxed text-text-secondary">{c.desc}</span>
-      {c.unmodeled && (
-        <span className="text-[11px] text-amber-200/80">⚠ 엔진이 아직 모르는 효과: {c.unmodeled}</span>
-      )}
+      {c.unmodeled && <span className="text-[11px] text-amber-200/80">⚠ 엔진이 아직 모르는 효과: {c.unmodeled}</span>}
       {c.id !== "hold" && (
         <span className="mt-1 flex flex-wrap gap-1 text-[11px]">
           <span className="text-text-muted">1년 뒤 예상</span>
@@ -545,129 +402,498 @@ export default function SocietyGame({
     </button>
   );
 
+  const inventRow = (title: string, focus: string) =>
+    onInvent ? (
+      <button
+        type="button"
+        onClick={() => invent(title, focus)}
+        className="rounded-2xl border border-dashed border-amber-300/40 px-4 py-3 text-left text-[13px] text-amber-200 hover:bg-amber-300/10"
+      >
+        💡 새 해법 발명하기 — 사고확장기에서 생각해보기
+        <span className="block text-[11px] text-text-muted">게임은 멈춰 있어요. 아이디어를 들고 오면 카드가 돼요.</span>
+      </button>
+    ) : null;
+
+  const closeSheet = () => setSheet(null);
+
+  const PB = projection.baseline;
+  const fallYear = PB.findIndex(
+    (s, i) => (ELECTION_YEARS.includes(i + 1) && s.oppose > 0.5) || (i > 0 && s.oppose > 0.65 && PB[i - 1].oppose > 0.65),
+  );
+
+  const lensInfo = VALUE_LENSES.find((l) => l.key === lens)!;
+  const villageResult = result ?? opening;
+  const busy = season !== null;
+
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-baseline justify-between px-1">
-        <span className="text-[20px] font-medium text-text-primary">
-          {played === 0 ? "취임 첫날" : `${played}년차 겨울`}{" "}
-          <span className="text-[13px] text-text-muted">/ {GAME_YEARS}년</span>
-        </span>
-        {played < 2 && <span className="text-[11px] text-emerald-300/80">배우는 구간 · 게임 오버 없음</span>}
+    <div className="fixed inset-0 z-[60] overflow-hidden bg-[#3f6b34]">
+      <style>{`
+        @keyframes sg-up { from { transform: translateY(100%) } to { transform: none } }
+        @keyframes sg-in { from { opacity: 0; transform: translateY(-8px) } to { opacity: 1; transform: none } }
+        @keyframes sg-pop { from { opacity: 0; transform: scale(.94) } to { opacity: 1; transform: none } }
+        .sg-up { animation: sg-up .25s ease-out }
+        .sg-in { animation: sg-in .25s ease-out }
+        .sg-pop { animation: sg-pop .3s ease-out }
+      `}</style>
+
+      {/* 마을 — 화면 전체 */}
+      <SocietyVillage
+        spec={spec}
+        result={villageResult}
+        meId={meId}
+        live
+        fill
+        tint={season !== null ? SEASONS[season].tint : null}
+        markers={phase === "play" ? markers : null}
+        centerMarker={phase === "play" ? centerMarker : null}
+        onPick={(c) => onPick(c, villageResult.years)}
+        onZoneTap={(cls) => {
+          if (phase !== "play" || busy) return;
+          if (crisis && needCrisis && (crisis.cls ?? "center") === cls) {
+            setSheet("crisis");
+            return;
+          }
+          setZoneCls(cls);
+          setSheet("zone");
+        }}
+      />
+
+      {/* 위: HUD */}
+      <div className="safe-top pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col gap-1.5 bg-gradient-to-b from-black/70 to-transparent px-3 pb-6 pt-2">
+        <div className="pointer-events-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSheet("menu")}
+            aria-label="메뉴"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-black/40 text-[15px] text-white"
+          >
+            ≡
+          </button>
+          <span className="flex-1 text-[15px] font-medium text-white drop-shadow">
+            {phase === "value"
+              ? `${spec.policyName} · 취임 첫날`
+              : busy
+                ? `${year - 1}년차 ${SEASONS[season!].name}`
+                : played === 0
+                  ? "취임 첫날"
+                  : `${played}년차 겨울`}
+            <span className="text-[12px] text-white/60"> / {GAME_YEARS}년</span>
+          </span>
+          {phase === "play" && (
+            <span className="rounded-full bg-black/40 px-2 py-1 text-[11px] text-white/80">
+              {played < 2 ? "🌱 배우는 구간" : `🗳️ 선거 ${election}년차`}
+            </span>
+          )}
+        </div>
+        {gauges && (
+          <div className="grid grid-cols-4 gap-1.5">
+            {gauges.map((g) => (
+              <div key={g.key} className="flex flex-col gap-0.5 rounded-lg bg-black/45 px-2 py-1.5">
+                <span className="flex justify-between text-[10px]">
+                  <span className="text-white/80">{g.label}</span>
+                  <span className={g.ok ? "text-emerald-300" : "text-red-300"}>{g.ok ? "✓" : "✗"}</span>
+                </span>
+                <div className="relative h-1 overflow-hidden rounded-full bg-white/15">
+                  <div
+                    className={`h-full transition-all duration-700 ${g.ok ? "bg-emerald-400" : "bg-red-400"}`}
+                    style={{ width: `${Math.max(3, Math.min(100, g.v * 100))}%` }}
+                  />
+                  <div className="absolute top-0 h-full w-[2px] bg-white/70" style={{ left: `${g.line * 100}%` }} />
+                </div>
+                <span key={g.now} className="sg-in truncate text-[10px] text-white">
+                  {g.now}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        {phase === "play" && !busy && (shock || nextShock) && (
+          <div
+            className={`sg-in self-start rounded-full px-3 py-1 text-[11px] ${
+              shock ? "animate-pulse bg-red-500/70 text-white" : "bg-amber-500/50 text-white"
+            }`}
+          >
+            {shock ? `내년(${year}년차) ` : `${year + 1}년차 예고 · `}
+            {shockLine((shock ?? nextShock)!)}
+          </div>
+        )}
+        {/* 토스트 — 소식이 하나씩 */}
+        {toasts[0] && !busy && (
+          <button
+            key={toasts[0].id}
+            type="button"
+            onClick={() => setToasts((t) => t.slice(1))}
+            className="sg-in pointer-events-auto mx-auto mt-1 flex max-w-[92%] items-start gap-2 rounded-2xl bg-black/75 px-3 py-2 text-left text-[12px] text-white shadow-lg"
+          >
+            <span>{toasts[0].icon}</span>
+            <span className="flex-1">{toasts[0].text}</span>
+            {toasts.length > 1 && <span className="text-white/50">+{toasts.length - 1}</span>}
+          </button>
+        )}
+        {translating && (
+          <div className="sg-in mx-auto rounded-full bg-amber-500/60 px-3 py-1 text-[11px] text-white">
+            🧪 「{translating}」 카드로 번역하는 중…
+          </div>
+        )}
       </div>
 
-      {gauges && (
-        <div className="grid grid-cols-4 gap-2">
-          {gauges.map((g) => (
-            <div key={g.label} className="flex flex-col gap-1 rounded-xl bg-white/[0.05] px-2 py-2">
-              <span className="flex justify-between text-[11px]">
-                <span className="text-text-secondary">{g.label}</span>
-                <span className={g.ok ? "text-emerald-300" : "text-red-300"}>{g.ok ? "✓" : "✗"}</span>
-              </span>
-              <div className="relative h-1.5 overflow-hidden rounded-full bg-white/[0.1]">
-                <div
-                  className={`h-full ${g.ok ? "bg-emerald-400" : "bg-red-400"}`}
-                  style={{ width: `${Math.max(3, Math.min(100, g.v * 100))}%` }}
-                />
-                <div className="absolute top-0 h-full w-[2px] bg-white/70" style={{ left: `${g.line * 100}%` }} />
-              </div>
-              <span className="text-[11px] text-text-primary">{g.now}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {result ? (
-        <SocietyVillage spec={spec} result={result} meId={meId} live onPick={(c) => onPick(c, result.years)} />
-      ) : (
-        <div className="rounded-2xl bg-white/[0.04] px-4 py-6 text-center text-[13px] text-text-secondary">
-          첫 결정을 내리고 1년을 보내면 마을이 움직이기 시작해요.
-        </div>
-      )}
-
-      {result && (
-        <Section title={`${played}년차에 일어난 일`}>
-          {crises.length === 0 && <p className="text-[12px] text-text-muted">조용한 한 해였어요.</p>}
-          {crises.map((c) => (
-            <div key={c.key} className="flex gap-2 text-[12px]">
-              <span>{LEVEL_ICON[c.level]}</span>
-              <span className="flex flex-col">
-                <span className="text-text-primary">
-                  {c.title}
-                  {c.level === "omen" && " 조짐"}
-                  {c.level === "warn" && " 경고"}
-                </span>
-                <span className="text-text-muted">{c.cause}</span>
-              </span>
-            </div>
-          ))}
-          {me && (
+      {/* 아래: 버튼 */}
+      {phase === "play" && (
+        <div className="safe-bottom absolute inset-x-0 bottom-0 z-20 flex items-center gap-2 bg-gradient-to-t from-black/70 to-transparent px-3 pb-3 pt-8">
+          <button
+            type="button"
+            onClick={() => setSheet("report")}
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-black/50 text-[18px]"
+            aria-label="보좌관 보고"
+          >
+            🗂️
+          </button>
+          {onInvent && (
             <button
               type="button"
-              onClick={() => onPick(me, result.years)}
-              className="mt-1 rounded-xl bg-white/[0.06] px-3 py-2 text-left text-[13px]"
+              onClick={() => {
+                const f = generalFocus();
+                invent(f.title, f.focus);
+              }}
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-amber-400/30 text-[18px]"
+              aria-label="새 해법 발명하기"
             >
-              <span className="text-amber-200">★ {me.name}</span>
-              <span className="text-text-muted"> ({me.cls})</span>
-              <span className="block text-text-secondary">“{voice(me, played)}”</span>
+              💡
             </button>
           )}
-        </Section>
-      )}
-
-      {wave ? (
-        <div className="rounded-2xl bg-red-500/15 px-4 py-3">
-          <p className="text-[14px] text-red-200">
-            {WAVE_MARK[wave.power]} 내년({year}년차)에 AI 물결이 와요: {wave.name}
-          </p>
-          <p className="text-[12px] text-red-200/80">
-            {wave.target} 일자리가 크게 흔들려요. 아무것도 안 했다면 이 사회에서{" "}
-            {projection.baseline[year - 1]?.aiDisplaced ?? 0}명이 그해 일자리를 잃어요.
-          </p>
-        </div>
-      ) : nextWave ? (
-        <div className="rounded-2xl bg-amber-400/10 px-4 py-3 text-[12px] text-amber-200/90">
-          예고: {year + 1}년차에 {WAVE_MARK[nextWave.power]} {nextWave.name} — {nextWave.target} 일자리
-        </div>
-      ) : null}
-
-      {needCrisis && crisis && (
-        <div className="flex flex-col gap-2 rounded-2xl bg-red-500/10 p-4 ring-1 ring-red-400/30">
-          <p className="text-[15px] text-red-200">🔴 {crisis.title}</p>
-          <p className="text-[12px] text-red-200/80">원인: {crisis.cause}</p>
-          <p className="text-[12px] text-text-secondary">어떻게 대응할까요?</p>
-          {crisis.options.map((id) => (BASIC[id] ? cardButton(BASIC[id], "crisis") : null))}
-          {deckCards.map((c) => cardButton(c, "crisis"))}
-          {inventButton(crisis)}
+          {deck.length > 0 && (
+            <span className="rounded-full bg-black/50 px-2 py-1 text-[11px] text-amber-200">🧪 {deck.length}</span>
+          )}
+          <div className="flex-1" />
+          {needCrisis && crisis ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setSheet("crisis")}
+              className="animate-pulse rounded-full bg-red-500/90 px-5 py-3 text-[14px] font-medium text-white disabled:opacity-50"
+            >
+              🔴 {crisis.title.length > 14 ? `${crisis.title.slice(0, 14)}…` : crisis.title} 대응
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setSheet("decide")}
+              className="rounded-full bg-white px-5 py-3 text-[14px] font-medium text-black disabled:opacity-50"
+            >
+              ▶ {year}년차 보내기
+            </button>
+          )}
         </div>
       )}
 
-      {!needCrisis && !yearEndDone && (
-        <Section title={played === 0 ? "취임 첫 결정 — 어떤 방향으로 시작할까요?" : "올해의 방향 — 하나를 고르세요"}>
+      {/* 취임 첫날: 좋은 사회란? */}
+      {phase === "value" && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/40 p-4">
+          <div className="sg-pop flex w-full max-w-[460px] flex-col gap-2 rounded-[28px] bg-[#141414]/95 p-5">
+            <p className="text-[12px] text-text-muted">{spec.policySummary}</p>
+            <p className="text-[18px] font-medium text-text-primary">당신이 생각하는 좋은 사회는?</p>
+            <p className="text-[12px] text-text-muted">이 답이 당신의 성공 기준이 돼요.</p>
+            {VALUE_LENSES.map((l) => (
+              <button
+                key={l.key}
+                type="button"
+                onClick={() => begin(l.key)}
+                className="flex flex-col gap-0.5 rounded-2xl bg-white/[0.06] px-4 py-3 text-left hover:bg-white/[0.14]"
+              >
+                <span className="text-[14px] text-text-primary">
+                  {l.title} <span className="text-[12px] text-text-muted">· {l.thinker}</span>
+                </span>
+                <span className="text-[12px] text-text-secondary">{l.desc}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 엔딩 */}
+      {phase === "end" && result && goals && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/45 p-4">
+          <div className="sg-pop flex w-full max-w-[460px] flex-col gap-2 rounded-[28px] bg-[#141414]/95 p-5 text-center">
+            <span className="text-[12px] text-text-muted">
+              {defeat ? `${result.years}년차, 게임 오버` : `${GAME_YEARS}년 임기 종료`} · {lensInfo.title}
+            </span>
+            <span className="text-[24px] font-medium text-text-primary">{(defeat ?? endingTitle(goals)).title}</span>
+            <span className="text-[13px] text-text-secondary">{(defeat ?? endingTitle(goals)).text}</span>
+            <div className="my-1 flex flex-col gap-1 text-left">
+              {goals.map((g) => (
+                <div key={g.key} className="flex items-baseline justify-between gap-2 text-[13px]">
+                  <span className={g.ok ? "text-emerald-300" : "text-red-300"}>
+                    {g.ok ? "✓" : "✗"} {g.label}
+                  </span>
+                  <span className="text-[12px] text-text-secondary">{g.now}</span>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSheet("detail")}
+              className="text-[12px] text-text-muted underline-offset-2 hover:underline"
+            >
+              내 결정과 ★주민의 10년 보기
+            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPhase("value")}
+                className="flex-1 rounded-full bg-white py-3 text-[14px] font-medium text-black"
+              >
+                다시 도전
+              </button>
+              {onExit && (
+                <button
+                  type="button"
+                  onClick={onExit}
+                  className="flex-1 rounded-full bg-white/[0.1] py-3 text-[14px] text-text-secondary"
+                >
+                  다른 사회
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- 시트들 --- */}
+      {sheet === "decide" && phase === "play" && (
+        <Sheet onClose={closeSheet} title={played === 0 ? "첫 결정 — 어떤 방향으로 시작할까요?" : `${year}년차를 어떤 방향으로?`}>
+          <p className="text-[11px] text-text-muted">고르면 바로 1년이 흘러가요.</p>
           {options.map((c) => cardButton(c, "yearEnd"))}
           {deckCards.map((c) => cardButton(c, "yearEnd"))}
-          {inventButton(null)}
-        </Section>
+          {inventRow(`${played}년차 방향`, generalFocus().focus)}
+        </Sheet>
       )}
 
-      {translating && (
-        <p className="rounded-2xl bg-amber-300/10 px-4 py-3 text-[12px] text-amber-200">
-          🧪 「{translating}」을 카드로 번역하는 중… 엔진이 아는 효과만 인정해요.
-        </p>
-      )}
-      {translateErr && <p className="px-1 text-[12px] text-red-300">번역 실패: {translateErr}</p>}
-
-      {thisYear.length > 0 && (
-        <p className="px-1 text-[11px] text-text-muted">이번 결정: {thisYear.map((d) => d.title).join(" · ")}</p>
+      {sheet === "crisis" && crisis && needCrisis && (
+        <Sheet onClose={closeSheet} title={`🔴 ${crisis.title}`}>
+          <p className="text-[12px] text-red-200/80">원인: {crisis.cause}</p>
+          {crisis.options.map((id) => (BASIC[id] ? cardButton(BASIC[id], "crisis") : null))}
+          {deckCards.map((c) => cardButton(c, "crisis"))}
+          {inventRow(crisis.title, `${crisis.title}: ${crisis.cause}.`)}
+        </Sheet>
       )}
 
-      {ready && (
-        <button
-          type="button"
-          onClick={advance}
-          className="rounded-full bg-white/[0.22] py-3 text-[15px] font-medium text-text-primary hover:bg-white/[0.3]"
-        >
-          {year}년차 보내기
-        </button>
+      {sheet === "report" && phase === "play" && (
+        <Sheet onClose={closeSheet} title="🗂️ 보좌관 보고">
+          {played === 0 && (
+            <p className="text-[13px] leading-relaxed text-text-secondary">
+              대통령님, 아무것도 하지 않으면{" "}
+              {fallYear >= 0 ? (
+                <span className="text-red-300">{fallYear + 1}년차에 정권을 잃습니다.</span>
+              ) : (
+                "임기는 버티지만 사회가 나빠집니다."
+              )}{" "}
+              10년 뒤 실업 {pctS(PB[0].unemployment)} → {pctS(PB[GAME_YEARS - 1].unemployment)}, 불평등(지니){" "}
+              {PB[0].gini.toFixed(2)} → {PB[GAME_YEARS - 1].gini.toFixed(2)}
+              {PB[GAME_YEARS - 1].shortage > 0.05 && `, 물자 부족 ${pctS(PB[GAME_YEARS - 1].shortage)}`}.
+            </p>
+          )}
+          <p className="text-[12px] text-text-muted">다가오는 일</p>
+          <ul className="flex flex-col gap-1 text-[12px] text-text-secondary">
+            {spec.shocks
+              .filter((s) => s.year >= year)
+              .map((s, i) => (
+                <li key={i}>
+                  <span className="text-text-muted">{s.year}년차</span> <span className="text-red-300">{shockLine(s)}</span>
+                </li>
+              ))}
+            {[...ELECTION_YEARS, GAME_YEARS]
+              .filter((e) => e >= year)
+              .map((e) => (
+                <li key={`e${e}`}>
+                  <span className="text-text-muted">{e}년차</span> 🗳️{" "}
+                  {e === GAME_YEARS ? "임기 마지막 해 — 지지 50% 이상이면 재선" : "선거 — 반대가 과반이면 정권을 잃어요"}
+                </li>
+              ))}
+          </ul>
+          {goals && (
+            <>
+              <p className="text-[12px] text-text-muted">목표 ({lensInfo.title})</p>
+              {goals.map((g) => (
+                <div key={g.key} className="flex justify-between text-[12px]">
+                  <span className={g.ok ? "text-emerald-300" : "text-red-300"}>
+                    {g.ok ? "✓" : "✗"} {g.label} <span className="text-text-muted">— {g.rule}</span>
+                  </span>
+                  <span className="text-text-secondary">{g.now}</span>
+                </div>
+              ))}
+            </>
+          )}
+          {crises.length > 0 && (
+            <>
+              <p className="text-[12px] text-text-muted">{played}년차 소식</p>
+              {crises.map((c) => (
+                <div key={c.key} className="flex gap-2 text-[12px]">
+                  <span>{LEVEL_ICON[c.level]}</span>
+                  <span className="text-text-secondary">
+                    {c.title} <span className="text-text-muted">· {c.cause}</span>
+                  </span>
+                </div>
+              ))}
+            </>
+          )}
+          <p className="text-[11px] text-text-muted">
+            동네를 탭하면 그 동네 이야기, 주민을 탭하면 그 사람의 삶을 볼 수 있어요. 🔴가 뜬 동네는 대응이 필요해요.
+          </p>
+        </Sheet>
+      )}
+
+      {sheet === "zone" && zoneCls && (
+        <Sheet onClose={closeSheet} title={zoneCls === "center" ? "🏛️ 시청 — 나라 전체" : `🏘️ ${zoneCls}`}>
+          {zoneCls === "center" ? (
+            P ? (
+              <ul className="flex flex-col gap-1 text-[13px] text-text-secondary">
+                <li>지지 {pctS(P.support)} · 반대 {pctS(P.oppose)}</li>
+                <li>
+                  금고(재정) {P.fiscalBalance >= 0 ? "+" : ""}
+                  {(P.fiscalBalance * 100).toFixed(1)}% · 실업 {pctS(P.unemployment)}
+                </li>
+                {P.shortage > 0.05 && <li>물자 부족 {pctS(P.shortage)}</li>}
+                <li>떠난 사람 {P.emigrants}명</li>
+              </ul>
+            ) : (
+              <p className="text-[12px] text-text-muted">첫 해를 보내면 나라 살림이 보여요.</p>
+            )
+          ) : (
+            (() => {
+              const r = villageResult;
+              const y = r.years;
+              const group = r.citizens.filter((c) => c.cls === zoneCls);
+              const stay = group.filter((c) => c.emigratedYear === null || c.emigratedYear >= y);
+              const n = Math.max(1, stay.length);
+              const incomes = stay.map((c) => c.income[y - 1] ?? 0).sort((a, b) => a - b);
+              const med = incomes[Math.floor(incomes.length / 2)] ?? 0;
+              const cl = spec.classes.find((c) => c.name === zoneCls);
+              return (
+                <>
+                  <ul className="flex flex-col gap-1 text-[13px] text-text-secondary">
+                    <li>
+                      {group.length}명 · 월 실수령 약 {Math.round(med / 12).toLocaleString()}만원
+                    </li>
+                    <li>
+                      실업 {pctS(stay.filter((c) => c.unemployedYears.includes(y)).length / n)} · 반대{" "}
+                      {pctS(stay.filter((c) => c.stance[y - 1] === "oppose").length / n)} · 떠남{" "}
+                      {group.length - stay.length}명
+                    </li>
+                    {cl && <li className="text-text-muted">AI 대체 위험 {pctS(cl.aiExposure)}</li>}
+                  </ul>
+                  {crises
+                    .filter((c) => c.cls === zoneCls)
+                    .map((c) => (
+                      <div key={c.key} className="flex gap-2 text-[12px]">
+                        <span>{LEVEL_ICON[c.level]}</span>
+                        <span className="text-text-secondary">
+                          {c.title} <span className="text-text-muted">· {c.cause}</span>
+                        </span>
+                      </div>
+                    ))}
+                  {inventRow(
+                    `${zoneCls}의 문제`,
+                    `${zoneCls} 동네: 실업 ${pctS(stay.filter((c) => c.unemployedYears.includes(y)).length / n)}, 반대 ${pctS(stay.filter((c) => c.stance[y - 1] === "oppose").length / n)}. 이 사람들의 삶을 낫게 할 방법은?`,
+                  )}
+                </>
+              );
+            })()
+          )}
+        </Sheet>
+      )}
+
+      {sheet === "detail" && result && (
+        <Sheet onClose={closeSheet} title="지난 10년">
+          {meId !== null && result.citizens[meId] && (
+            <>
+              <p className="text-[12px] text-text-muted">
+                ★ {result.citizens[meId].name}({result.citizens[meId].cls})
+              </p>
+              <ul className="flex flex-col gap-1">
+                {Array.from({ length: result.years }, (_, i) => i + 1).map((y) => (
+                  <li key={y} className="flex gap-3 text-[12px]">
+                    <span className="w-9 shrink-0 text-text-muted">{y}년</span>
+                    <span className="text-text-secondary">{voice(result.citizens[meId], y)}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          <p className="text-[12px] text-text-muted">내 결정</p>
+          <ul className="flex flex-col gap-1.5 text-[12px]">
+            {log.map((d, i) => {
+              const ks = movedKeys(d.from, d.to);
+              return (
+                <li key={i} className="flex gap-3">
+                  <span className="w-9 shrink-0 text-text-muted">{d.year}년</span>
+                  <span className="flex flex-col">
+                    <span className="text-text-secondary">{d.title}</span>
+                    {ks.length > 0 && (
+                      <span className="text-[11px] text-text-muted">
+                        {ks
+                          .map((k) => {
+                            const m = LEVER_META.find((x) => x.key === k)!;
+                            return `${m.label} ${m.fmt(d.from[k])}→${m.fmt(d.to[k])}`;
+                          })
+                          .join(", ")}
+                      </span>
+                    )}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+          {hasAi && (
+            <>
+              <p className="text-[12px] text-text-muted">다음 판의 AI 속도</p>
+              <div className="flex gap-1 rounded-full bg-white/[0.06] p-1">
+                {SPEEDS.map((d) => (
+                  <button
+                    key={d.k}
+                    type="button"
+                    onClick={() => setAi(d.k)}
+                    className={`flex-1 rounded-full py-1.5 text-[13px] ${
+                      ai === d.k ? "bg-white/[0.18] text-text-primary" : "text-text-muted"
+                    }`}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-text-muted">{AI_SPEED[ai].desc} (10년 평균)</p>
+            </>
+          )}
+        </Sheet>
+      )}
+
+      {sheet === "menu" && (
+        <Sheet onClose={closeSheet} title="메뉴">
+          {onExit && (
+            <button type="button" onClick={onExit} className="rounded-2xl bg-white/[0.06] px-4 py-3 text-left text-[14px] text-text-primary">
+              🗺️ 다른 사회 고르기
+            </button>
+          )}
+          {onSandbox && (
+            <button type="button" onClick={onSandbox} className="rounded-2xl bg-white/[0.06] px-4 py-3 text-left text-[14px] text-text-primary">
+              🧪 자유 실험 (레버를 직접 만지는 분석 화면)
+            </button>
+          )}
+          {phase === "play" && (
+            <button
+              type="button"
+              onClick={() => setPhase("value")}
+              className="rounded-2xl bg-white/[0.06] px-4 py-3 text-left text-[14px] text-text-primary"
+            >
+              ↺ 처음부터 다시
+            </button>
+          )}
+          {onClose && (
+            <button type="button" onClick={onClose} className="rounded-2xl bg-white/[0.06] px-4 py-3 text-left text-[14px] text-text-secondary">
+              ✕ 가상검증 닫기
+            </button>
+          )}
+        </Sheet>
       )}
     </div>
   );

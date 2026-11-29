@@ -3,7 +3,7 @@
 // 계층별 실업·불만·이민·재정으로 판정한다. 조짐 → 경고 → 발생 순서로 와서,
 // 갑자기 터지는 일은 없다.
 
-import { LEVER_META, type Levers, type SocietyResult, type SocietySpec } from "./society";
+import { LEVER_META, type Levers, type Shock, type SocietyResult, type SocietySpec } from "./society";
 
 // --- 카드 ---------------------------------------------------------------------
 export type Card = {
@@ -93,6 +93,76 @@ export const BASIC_CARDS: Record<string, Card> = {
     apply: (lv) => bump(bump(bump(lv, "unemployBenefit", -10), "basicIncome", -10), "minLiving", -10),
     kind: "basic",
   },
+  reformMarket: {
+    id: "reformMarket",
+    title: "시장 문 열기",
+    desc: "작은 가게와 거래를 허용해요. 물자가 돌고 창업이 늘지만, 빈부 차이와 통제 상실을 감수해요.",
+    apply: (lv) => bump(lv, "marketFreedom", 15),
+    kind: "basic",
+  },
+  tightenMarket: {
+    id: "tightenMarket",
+    title: "시장 통제 강화",
+    desc: "가격과 거래를 국가가 더 관리해요. 투기는 줄지만 창업과 물자 공급이 위축돼요.",
+    apply: (lv) => bump(lv, "marketFreedom", -15),
+    kind: "basic",
+  },
+  nationalize: {
+    id: "nationalize",
+    title: "주요 기업 국유화",
+    desc: "기업 이익의 더 많은 몫을 국가가 가져가요. 금고는 불어나지만 기업가가 떠나고 효율이 떨어져요.",
+    apply: (lv) => bump(lv, "stateOwnership", 15),
+    kind: "basic",
+  },
+  privatize: {
+    id: "privatize",
+    title: "국영기업 민영화",
+    desc: "국영기업을 민간에 넘겨요. 효율과 창업이 살아나지만 국가 수입이 줄고 이익이 소수에게 몰려요.",
+    apply: (lv) => bump(lv, "stateOwnership", -15),
+    kind: "basic",
+  },
+  rationUp: {
+    id: "rationUp",
+    title: "배급 늘리기",
+    desc: "생필품을 매달 20만원어치 더 나눠줘요. 생산이 못 따라가면 빈 진열대와 줄이 길어져요.",
+    apply: (lv) => bump(lv, "ration", 20),
+    kind: "basic",
+  },
+  rationDown: {
+    id: "rationDown",
+    title: "배급 줄이기",
+    desc: "배급을 월 20만원어치 줄여 물자 부족을 덜어요. 가장 가난한 사람들이 먼저 힘들어져요.",
+    apply: (lv) => bump(lv, "ration", -20),
+    kind: "basic",
+  },
+  openBorder: {
+    id: "openBorder",
+    title: "출국 자유화",
+    desc: "나라 밖으로 나갈 자유를 넓혀요. 시민의 자유는 커지지만 떠나는 사람도 늘어요.",
+    apply: (lv) => bump(lv, "exitBarrier", -20),
+    kind: "basic",
+  },
+  closeBorder: {
+    id: "closeBorder",
+    title: "국경 통제",
+    desc: "떠나는 걸 막아요. 인구는 지키지만 자유를 잃은 사람들의 불만이 쌓여요.",
+    apply: (lv) => bump(lv, "exitBarrier", 20),
+    kind: "basic",
+  },
+  pensionCut: {
+    id: "pensionCut",
+    title: "연금 개혁",
+    desc: "연금을 은퇴 전 임금의 10%p만큼 덜 줘요. 금고는 숨을 돌리지만 은퇴 세대가 크게 반발해요.",
+    apply: (lv) => bump(lv, "pension", -10),
+    kind: "basic",
+  },
+  pensionUp: {
+    id: "pensionUp",
+    title: "연금 올리기",
+    desc: "은퇴한 사람들의 연금을 10%p 올려요. 노년은 편안해지지만 일하는 세대의 부담이 커져요.",
+    apply: (lv) => bump(lv, "pension", 10),
+    kind: "basic",
+  },
   hold: {
     id: "hold",
     title: "버티기",
@@ -137,6 +207,7 @@ export type CrisisKind =
   | "underground" // 지하경제 (탈세)
   | "protest" // 시청 앞 시위 (전국)
   | "treasury" // 금고 고갈 (전국)
+  | "shortage" // 물자 부족 (전국)
   | "boom" // 창업 붐 (좋음)
   | "rehire" // 다시 일터로 (좋음)
   | "festival"; // 축제 (좋음)
@@ -151,7 +222,7 @@ export type Crisis = {
   options: string[]; // 대응 카드 id (발생일 때)
 };
 
-const SEVERITY: CrisisKind[] = ["treasury", "protest", "strike", "dark", "exodus", "trap", "underground"];
+const SEVERITY: CrisisKind[] = ["treasury", "shortage", "protest", "strike", "dark", "exodus", "trap", "underground"];
 
 const LABEL: Record<CrisisKind, string> = {
   dark: "불 꺼진 거리",
@@ -161,6 +232,7 @@ const LABEL: Record<CrisisKind, string> = {
   underground: "지하경제",
   protest: "시청 앞 시위",
   treasury: "금고 고갈",
+  shortage: "물자 부족",
   boom: "창업 붐",
   rehire: "다시 일터로",
   festival: "축제",
@@ -169,11 +241,12 @@ const LABEL: Record<CrisisKind, string> = {
 const OPTIONS: Partial<Record<CrisisKind, string[]>> = {
   dark: ["school", "benefit", "hold"],
   strike: ["benefit", "aitax", "hold"],
-  exodus: ["relief", "hold"],
+  exodus: ["relief", "closeBorder", "hold"],
   trap: ["floorDown", "dividend", "hold"],
   underground: ["relief", "hold"],
   protest: ["benefit", "dividend", "hold"],
   treasury: ["alltax", "richtax", "austerity"],
+  shortage: ["reformMarket", "rationDown", "hold"],
 };
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
@@ -227,6 +300,7 @@ export function detectCrises(r: SocietyResult, spec: SocietySpec, y: number): Cr
   add("underground", null, stage(P.evasion, 0.1), `소득을 숨기는 사람 ${pct(P.evasion)}`);
   add("protest", null, stage(P.oppose, 0.35), `전체 반대 ${pct(P.oppose)}`);
   add("treasury", null, stage(-P.fiscalBalance, 0.06), `재정 적자 GDP ${(-P.fiscalBalance * 100).toFixed(1)}%`);
+  add("shortage", null, stage(P.shortage, 0.3), `물자 부족 ${pct(P.shortage)} — 배급과 계획 생산이 수요를 못 따라감`);
   if (P.startups >= 3 && P.startups >= B.startups * 1.5) add("boom", null, "good", `올해 창업 ${P.startups}건`);
   if (P.support >= 0.6) add("festival", null, "good", `지지 ${pct(P.support)}`);
   return out;
@@ -240,19 +314,37 @@ export function topCrisis(list: Crisis[]): Crisis | null {
 }
 
 // --- 연말 결정 ---------------------------------------------------------------
+// 다가오는 충격에 미리 대비하는 카드
+function prepCard(shock: Shock, lv: Levers): Card {
+  switch (shock.kind) {
+    case "ai":
+      return lv.reskill < 1.5 ? BASIC_CARDS.school : BASIC_CARDS.aitax;
+    case "supply":
+      return lv.marketFreedom < 50 ? BASIC_CARDS.reformMarket : BASIC_CARDS.rationDown;
+    case "finance":
+      return BASIC_CARDS.alltax; // 금고를 미리 채워 둔다
+    case "aging":
+      return lv.pension > 30 ? BASIC_CARDS.pensionCut : BASIC_CARDS.alltax;
+  }
+}
+
 export function yearEndOptions(
   spec: SocietySpec,
   lv: Levers,
   r: SocietyResult | null,
-  nextWaveSoon: boolean,
+  soon: Shock | null, // 올해나 내년에 오는 충격
 ): Card[] {
   const cards: Card[] = [];
   const promise = promiseCard(spec, lv);
   if (promise) cards.push(promise);
-  if (nextWaveSoon) cards.push(lv.reskill < 1.5 ? BASIC_CARDS.school : BASIC_CARDS.aitax);
+  if (soon) cards.push(prepCard(soon, lv));
   const fiscal = r ? r.policy[r.years - 1].fiscalBalance : 0;
   if (fiscal < -0.02) cards.push(fiscal < -0.04 ? BASIC_CARDS.austerity : BASIC_CARDS.alltax);
   else cards.push(BASIC_CARDS.floor);
+  // 체제의 방향을 바꾸는 선택지 하나 — 닫힌 사회면 열기, 열린 사회면 분배
+  if (lv.marketFreedom < 50) cards.push(BASIC_CARDS.reformMarket);
+  else if (lv.stateOwnership >= 40) cards.push(BASIC_CARDS.privatize);
+  else if (lv.exitBarrier >= 70) cards.push(BASIC_CARDS.openBorder);
   if (cards.length < 3) cards.push(BASIC_CARDS.relief);
   const seen = new Set<string>();
   const uniq = cards.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true))).slice(0, 3);
@@ -280,6 +372,11 @@ const DELTA_CAP: Record<keyof Levers, number> = {
   unemployBenefit: 20,
   taxRate: 5,
   reskill: 1,
+  stateOwnership: 20,
+  ration: 30,
+  exitBarrier: 20,
+  marketFreedom: 20,
+  pension: 15,
 };
 
 export function normalizeInventedCard(raw: unknown, source: string): InventedCardData {

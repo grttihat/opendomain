@@ -14,6 +14,12 @@ export type Levers = {
   unemployBenefit: number; // 실업급여 소득대체율 % (0~90, 최대 2년)
   reskill: number; // 직업 재훈련 예산 GDP 대비 % (0~3)
   aiTax: number; // AI·자동화로 생긴 기업 이익에 매기는 세율 % (0~60)
+  // 체제 레버 — 시장경제 밖의 사회(계획경제 등)도 표현하려고
+  stateOwnership: number; // 국유화율: 기업·자본 이익 중 국가 몫 % (0~90)
+  ration: number; // 배급: 현금 대신 물건으로 보장하는 몫, 월 만원어치 (0~200)
+  exitBarrier: number; // 출국·이민 장벽 % (0~100, 높을수록 떠나기 어려움)
+  marketFreedom: number; // 시장 자유: 창업·가격·거래의 자유 % (0~100)
+  pension: number; // 연금: 은퇴 전 임금의 몇 % (0~80)
 };
 
 export type LeverMeta = {
@@ -37,6 +43,11 @@ export const LEVER_META: LeverMeta[] = [
   { key: "minLiving", label: "최저생활 보장선", min: 0, max: 200, step: 5, fmt: monthly, hint: "가처분소득이 이보다 낮으면 채워줌" },
   { key: "taxRate", label: "소득세 평균 실효세율", min: 0, max: 50, step: 1, fmt: pct, hint: "저소득은 덜, 고소득은 더 냄" },
   { key: "topTax", label: "고소득 추가세율", min: 0, max: 40, step: 1, fmt: (v) => `+${Math.round(v)}%p`, hint: "연 1억 초과분에만" },
+  { key: "stateOwnership", label: "국유화율", min: 0, max: 90, step: 5, fmt: pct, hint: "기업 이익 중 국가가 가져가는 몫" },
+  { key: "ration", label: "배급", min: 0, max: 200, step: 5, fmt: (v) => (v <= 0 ? "없음" : `월 ${Math.round(v)}만원어치`), hint: "현금 대신 물건으로. 생산이 모자라면 부족해짐" },
+  { key: "exitBarrier", label: "출국·이민 장벽", min: 0, max: 100, step: 5, fmt: pct, hint: "높을수록 나라를 떠나기 어려움" },
+  { key: "marketFreedom", label: "시장 자유", min: 0, max: 100, step: 5, fmt: pct, hint: "창업·가격·거래의 자유" },
+  { key: "pension", label: "연금", min: 0, max: 80, step: 5, fmt: pct, hint: "은퇴 전 임금의 몇 %를 연금으로" },
 ];
 
 // 현재 한국과 비슷한 값 (2025년 전후, 대략치)
@@ -48,6 +59,11 @@ export const KOREA_BASELINE: Levers = {
   unemployBenefit: 60, // 구직급여 60%
   reskill: 0.1,
   aiTax: 0,
+  stateOwnership: 0,
+  ration: 0,
+  exitBarrier: 50,
+  marketFreedom: 70,
+  pension: 40,
 };
 
 // --- AI 자동화 시나리오 (정책이 아니라 바깥에서 오는 충격) ---------------------
@@ -68,8 +84,29 @@ export const AI_WAVES: { year: number; name: string; target: string; power: 1 | 
   { year: 4, name: "사무 AI 에이전트", target: "회계·총무·행정", power: 2 },
   { year: 7, name: "자율주행 물류", target: "배송·운수", power: 3 },
 ];
-const WAVE_FACTOR = [0.4, 1.6, 0.6, 2.0, 0.8, 0.8, 2.4, 0.8, 0.3, 0.3];
-const waveFactor = (y: number) => WAVE_FACTOR[y - 1] ?? 0.5;
+
+// --- 충격 — 사회 바깥에서 오는 일. AI 물결은 그중 하나다 -------------------------
+export type ShockKind = "ai" | "finance" | "supply" | "aging";
+export type Shock = { year: number; kind: ShockKind; name: string; target: string; power: 1 | 2 | 3 };
+export const SHOCK_KIND_LABEL: Record<ShockKind, string> = {
+  ai: "AI 물결",
+  finance: "금융 위기",
+  supply: "물자 충격",
+  aging: "고령화 가속",
+};
+export const DEFAULT_AI_SHOCKS: Shock[] = AI_WAVES.map((w) => ({ ...w, kind: "ai" as const }));
+
+// AI 대체의 연도별 배수. 물결이 오는 해는 1.2+0.4×세기, 나머지 해는 잔잔한 배경.
+// 기본 물결(2·4·7년차)에서 합이 10이라 10년 총 대체량은 속도 설정과 같다.
+const AI_BG = [0.4, 0.6, 0.6, 0.8, 0.8, 0.8, 0.8, 0.8, 0.3, 0.3];
+function aiFactor(shocks: Shock[], y: number): number {
+  const ai = shocks.filter((s) => s.kind === "ai");
+  if (ai.length === 0) return 0;
+  const hit = ai.find((s) => s.year === y);
+  return hit ? 1.2 + 0.4 * hit.power : AI_BG[y - 1] ?? 0.5;
+}
+const shockPower = (shocks: Shock[], kind: ShockKind, y: number) =>
+  shocks.filter((s) => s.kind === kind && s.year === y).reduce((a, s) => a + s.power, 0);
 
 export type ValueKey = "wealth" | "equality" | "freedom" | "security";
 export const VALUE_LABEL: Record<ValueKey, string> = {
@@ -98,6 +135,8 @@ export type SocietySpec = {
   baseline: Levers; // 현재 사회
   policy: Levers; // 새 제도
   leverNotes: Partial<Record<keyof Levers, string>>; // 새 제도를 왜 이 값으로 옮겼는지
+  shocks: Shock[]; // 다가오는 충격 (연도순)
+  agingRate: number; // 해마다 일하는 사람 중 은퇴하는 비율 (0~0.05)
 };
 
 export type Citizen = {
@@ -137,6 +176,8 @@ export type YearStat = {
   population: number;
   unemployment: number; // 실업률 0~1
   aiDisplaced: number; // 그해 AI 자동화로 일자리를 잃은 사람 수
+  shortage: number; // 물자 부족 정도 0~1 (배급을 생산이 못 따라갈 때)
+  retired: number; // 은퇴한 사람 비율
   fiscalBalance: number; // 재정수지 / 총생산 (음수면 적자)
   aiShare: number; // 총생산 중 자동화 생산 비중
 };
@@ -163,9 +204,7 @@ export type SocietyResult = {
 };
 
 // 이 사회에 고정된 조건 (레버로 노출하지 않음)
-const FREEDOM = 0.7; // 창업 환경
 const ENFORCEMENT = 0.6; // 탈세 단속
-const EXIT_BARRIER = 0.5; // 이민 장벽
 const CHURN = 0.03; // AI와 무관한 연간 실직 확률
 // 교육·국방·의료 등 기본 공공지출(총생산 대비)은 고정값 대신, "현재 사회" 1년차의
 // 재정수지가 0이 되도록 맞춘다 — 계층 구성이 달라도 출발점은 늘 균형 재정.
@@ -212,6 +251,20 @@ export function normalizeSocietySpec(raw: unknown): SocietySpec {
   const notes: SocietySpec["leverNotes"] = {};
   const rn = (r.leverNotes ?? {}) as Record<string, unknown>;
   for (const m of LEVER_META) if (rn[m.key]) notes[m.key] = String(rn[m.key]);
+  const KINDS: ShockKind[] = ["ai", "finance", "supply", "aging"];
+  const shocks: Shock[] = Array.isArray(r.shocks)
+    ? (r.shocks as Partial<Shock>[])
+        .filter((x) => x && KINDS.includes(x.kind as ShockKind))
+        .map((x) => ({
+          year: clamp(Math.round(num(x.year, 3)), 1, 10),
+          kind: x.kind as ShockKind,
+          name: String(x.name ?? SHOCK_KIND_LABEL[x.kind as ShockKind]),
+          target: String(x.target ?? ""),
+          power: clamp(Math.round(num(x.power, 2)), 1, 3) as 1 | 2 | 3,
+        }))
+        .sort((a, b) => a.year - b.year)
+        .slice(0, 6)
+    : DEFAULT_AI_SHOCKS;
   return {
     policyName: String(r.policyName ?? "새 제도"),
     policySummary: String(r.policySummary ?? ""),
@@ -219,6 +272,8 @@ export function normalizeSocietySpec(raw: unknown): SocietySpec {
     baseline,
     policy: fixLevers(r.policy, baseline),
     leverNotes: notes,
+    shocks,
+    agingRate: clamp(num(r.agingRate, 0), 0, 0.05),
   };
 }
 
@@ -262,6 +317,7 @@ type Person = {
   employed: boolean;
   unempYears: number; // 연속 실업 연수
   lostWage: number; // 실직 직전 임금 (실업급여 기준)
+  retired: boolean;
 };
 
 type WorldOut = {
@@ -275,6 +331,7 @@ type WorldOut = {
   aiDisplaced: number[][];
   reemployed: number[][];
   trapped: number[][];
+  retiredAt: (number | null)[]; // 은퇴한 해 — 그 뒤로는 은퇴 직후의 삶이 비교 기준
   essentialRatio: number;
 };
 
@@ -290,6 +347,8 @@ function incomeTax(taxable: number, median: number, lv: Levers): number {
 function runWorld(
   lvs: Levers[], // 연도별 레버 (모자라면 마지막 값 유지)
   ai: AiSpeed,
+  shocks: Shock[],
+  agingRate: number,
   people: Person[],
   years: number,
   seed: number,
@@ -317,6 +376,7 @@ function runWorld(
   const aiDisplaced: number[][] = ps.map(() => []);
   const reemployed: number[][] = ps.map(() => []);
   const trapped: number[][] = ps.map(() => []);
+  const retiredAt: (number | null)[] = ps.map(() => null);
   let emigrants = 0;
   let essentialR = essentialRatio ?? 0;
   let ref = refWb;
@@ -328,16 +388,33 @@ function runWorld(
     const floor = lv.minLiving * 12;
     const repl = lv.unemployBenefit / 100;
     let aiDisplacedN = 0;
+    const mkt = lv.marketFreedom / 100;
+    const own = lv.stateOwnership / 100;
+    const exitB = lv.exitBarrier / 100;
+    const finance = shockPower(shocks, "finance", y);
+    const supply = shockPower(shocks, "supply", y);
+    const agingP = agingRate * (1 + 0.3 * shockPower(shocks, "aging", y));
     const alive = ps.map((p, i) => (p.gone ? -1 : i)).filter((i) => i >= 0);
     const aliveN = Math.max(1, alive.length);
     const sortedPre = alive.map((i) => ps[i].base).sort((a, b) => a - b);
     const median = sortedPre[Math.floor(sortedPre.length / 2)] || 1;
 
-    // 1) 일자리: 재취업 → 실직 (AI 대체 + 일반 이직)
+    // 금융 위기: 자산이 많은 사람일수록 크게 잃는다
+    if (finance > 0) for (const i of alive) ps[i].base *= 1 - 0.12 * finance * ps[i].capitalShare;
+
+    // 1) 일자리: 은퇴 → 재취업 → 실직 (AI 대체 + 일반 이직)
     const reemployP = (p: Person) =>
       clamp(0.5 - sc.reemployPenalty * p.aiExposure + 0.12 * lv.reskill, 0.05, 0.9);
     for (const i of alive) {
       const p = ps[i];
+      if (p.retired) continue;
+      if (agingP > 0 && p.employed && luck(i, y, 11) < agingP) {
+        p.retired = true;
+        p.employed = false;
+        p.lostWage = p.base * (1 - p.capitalShare);
+        retiredAt[i] = y;
+        continue;
+      }
       if (!p.employed) {
         if (luck(i, y, 1) < reemployP(p)) {
           p.employed = true;
@@ -350,13 +427,13 @@ function runWorld(
       }
       const wage = p.base * (1 - p.capitalShare);
       if (wage <= 0) continue;
-      if (luck(i, y, 2) < sc.displace * waveFactor(y) * p.aiExposure * 1.5) {
+      if (luck(i, y, 2) < sc.displace * aiFactor(shocks, y) * p.aiExposure * 1.5) {
         aiDisplacedN++;
         p.employed = false;
         p.lostWage = wage;
         automated += wage * sc.productivity;
         aiDisplaced[i].push(y);
-      } else if (luck(i, y, 3) < CHURN) {
+      } else if (luck(i, y, 3) < CHURN + 0.03 * finance) {
         p.employed = false;
         p.lostWage = wage;
       }
@@ -373,13 +450,24 @@ function runWorld(
     let benefits = 0;
     let totalGross = 0;
     let unempN = 0;
+    let retiredN = 0;
+    let pensions = 0;
+    // 물자 부족: 배급을 늘릴수록, 시장이 닫히고 국유화될수록 생산이 못 따라간다
+    const rationV = lv.ration * 12;
+    const shortage = clamp(
+      (rationV / Math.max(1, median)) * (1 - mkt) * 0.6 + 0.15 * own * (1 - mkt) - 0.1 + 0.15 * supply,
+      0,
+      1,
+    );
+    const delivered = rationV * (1 - shortage);
     const afterTax: number[] = new Array(n).fill(0);
     const effTax: number[] = new Array(n).fill(0);
     const benefit: number[] = new Array(n).fill(0);
 
     alive.forEach((i, k) => {
       const p = ps[i];
-      if (!p.employed) {
+      if (p.retired) retiredN++;
+      else if (!p.employed) {
         p.unempYears++;
         unempN++;
         unemployed[i].push(y);
@@ -405,10 +493,10 @@ function runWorld(
         : 0;
 
       // 창업: 성향 × 창업 환경 × 이익을 가져갈 수 있는 정도
-      if (p.employed && luck(i, y, 5) < p.entrepreneurship * 0.06 * (0.3 + FREEDOM) * (0.4 + keep)) {
+      if (p.employed && luck(i, y, 5) < p.entrepreneurship * 0.06 * (0.3 + mkt) * (0.4 + keep) * (1 - 0.8 * own)) {
         startups++;
         founded[i].push(y);
-        if (luck(i, y, 6) < 0.35 + 0.15 * FREEDOM) {
+        if (luck(i, y, 6) < 0.35 + 0.15 * mkt) {
           successes++;
           p.base *= 1.5;
           p.capitalShare = Math.min(0.9, p.capitalShare + 0.25);
@@ -422,11 +510,16 @@ function runWorld(
       const capital = p.base * p.capitalShare;
       const g = wage + capital;
       totalGross += g + aiRent;
-      const taxable = g + aiRent - aiTaxPaid;
+      // 국유화: 자본 이익 중 국가 몫, 그리고 국영기업이 임금으로 다 주지 않고 남기는
+      // 잉여(임금의 최대 35%)는 개인 소득이 아니라 국가 수입이 된다
+      const stateTake = (capital + aiRent - aiTaxPaid) * own + wage * 0.35 * own;
+      revenue += stateTake;
+      const taxable = g + aiRent - aiTaxPaid - stateTake;
       let tax = incomeTax(taxable, median, lv);
       const rate = tax / Math.max(1, taxable);
-      // 탈세: 세 부담이 크고, 단속이 약하고, 정직하지 않을수록
-      const pEvade = (1 - p.honesty) * (1 - ENFORCEMENT) * Math.max(0, rate - 0.15) * 2.5;
+      // 탈세: 세 부담이 크고, 단속이 약하고, 정직하지 않을수록. 물자가 부족하면 암시장이 커진다
+      const pEvade =
+        (1 - p.honesty) * (1 - ENFORCEMENT) * Math.max(0, rate - 0.15) * 2.5 + (1 - p.honesty) * shortage * 0.3;
       if (luck(i, y, 7) < pEvade) {
         evaders++;
         evaded[i].push(y);
@@ -435,7 +528,11 @@ function runWorld(
       revenue += tax;
       afterTax[i] = taxable - tax;
       effTax[i] = (tax + aiTaxPaid) / Math.max(1, g + aiRent);
-      if (!p.employed && p.unempYears <= 2) {
+      if (p.retired) {
+        // 연금: 은퇴 전 임금의 일정 비율 (공공 지출)
+        benefit[i] = p.lostWage * (lv.pension / 100);
+        pensions += benefit[i];
+      } else if (!p.employed && p.unempYears <= 2) {
         benefit[i] = p.lostWage * repl;
         benefits += benefit[i];
       }
@@ -450,12 +547,13 @@ function runWorld(
         topUps += floor - d;
         d = floor;
       }
-      disp[i] = d;
+      disp[i] = d + delivered; // 배급은 현물이지만 생활에 보탬이 된다
     }
-    const transfers = BI * alive.length + benefits + topUps + totalGross * (lv.reskill / 100);
+    const transfers =
+      BI * alive.length + benefits + pensions + topUps + totalGross * (lv.reskill / 100) + rationV * alive.length;
     const serviceFunds = revenue - transfers;
     if (essentialRatio === null && y === 1) {
-      essentialR = clamp(serviceFunds / Math.max(1, totalGross), 0.05, 0.4);
+      essentialR = clamp(serviceFunds / Math.max(1, totalGross), 0.02, 0.4);
     }
     const essential = totalGross * essentialR;
     const publicQuality = clamp(serviceFunds / essential, 0, 1.2) / 1.2;
@@ -479,14 +577,19 @@ function runWorld(
         1,
       );
       const equality = clamp(1 - g * 1.4, 0, 1);
-      // 자유: 번 돈을 내 뜻대로 쓸 수 있는 정도
-      const freedom = clamp(1 - effTax[i] * 1.6, 0, 1);
-      const job = p.employed ? 1 : benefit[i] > 0 ? 0.4 : 0;
+      // 자유: 번 돈을 내 뜻대로 쓸 수 있는 정도 + 시장·이동·소유의 자유
+      const freedom = clamp(
+        1 - effTax[i] * 1.6 - 0.5 * Math.max(0, 0.7 - mkt) - 0.4 * Math.max(0, exitB - 0.5) - 0.3 * own,
+        0,
+        1,
+      );
+      const job = p.employed ? 1 : p.retired ? 0.6 : benefit[i] > 0 ? 0.4 : 0;
       const security = clamp(
         0.3 * publicQuality +
           0.2 * clamp((floor / medDisp) * 2.5, 0, 1) +
           0.2 * clamp((BI / medDisp) * 4, 0, 1) +
-          0.3 * job,
+          0.3 * job +
+          0.2 * clamp((delivered / medDisp) * 3, 0, 1),
         0,
         1,
       );
@@ -494,7 +597,8 @@ function runWorld(
       const wsum = v.wealth + v.equality + v.freedom + v.security || 1;
       let wb = (v.wealth * wealth + v.equality * equality + v.freedom * freedom + v.security * security) / wsum;
       // 실직은 소득 손실과 별개로 삶의 만족을 크게 깎는다 (실증 연구에서 일관됨)
-      if (!p.employed) wb -= 0.08;
+      if (!p.employed && !p.retired) wb -= 0.08;
+      wb -= 0.1 * shortage; // 줄 서기, 빈 진열대
       wbRow[i] = clamp(wb, 0, 1);
     }
 
@@ -505,17 +609,22 @@ function runWorld(
       (successes / aliveN) * 2 -
       0.04 * Math.max(0, avgTax - 0.35) +
       0.01 * publicQuality +
-      0.1 * clamp(fiscalBalance, -0.15, 0); // 적자 GDP 10%면 성장 −1%p
+      0.1 * clamp(fiscalBalance, -0.15, 0) + // 적자 GDP 10%면 성장 −1%p
+      0.015 * (mkt - 0.7) - // 시장이 닫히면 느려진다
+      0.03 * own - // 국유 기업의 낮은 효율
+      0.02 * finance;
     for (const i of alive) ps[i].base *= 1 + growth + (luck(i, y, 9) * 2 - 1) * 0.04;
     automated *= 1 + growth;
 
     // 6) 이민: 평행세계와 비교하지 않는다. 본인이 겪은 것 — 예전보다 삶이 확실히
     // 나빠졌거나, 세금 부담이 다른 나라 수준(약 40%)보다 무거울 때 — 과 떠날 능력으로.
     if (!ref) ref = wbRow.slice();
+    // 은퇴는 정부 탓이 아니다 — 은퇴한 해의 삶을 새 기준으로 (이 세계 안에서만)
+    for (const i of alive) if (retiredAt[i] === y) (ref = ref.slice())[i] = wbRow[i];
     for (const i of alive) {
       const p = ps[i];
       const push = Math.max(0, (ref[i] ?? wbRow[i]) - wbRow[i]) + 0.5 * Math.max(0, effTax[i] - 0.4);
-      if (push > 0.04 && luck(i, y, 10) < p.mobility * (1 - EXIT_BARRIER) * (push - 0.02) * 0.6) {
+      if (push > 0.04 && luck(i, y, 10) < p.mobility * (1 - exitB) * (push - 0.02) * 0.6) {
         p.gone = true;
         gone[i] = y;
         emigrants++;
@@ -536,13 +645,15 @@ function runWorld(
       population: alive.length,
       unemployment: unempN / aliveN,
       aiDisplaced: aiDisplacedN,
+      shortage,
+      retired: retiredN / aliveN,
       fiscalBalance,
       aiShare: aiTotal / Math.max(1, totalGross),
     });
     disposable.push(disp);
     wellbeing.push(wbRow);
   }
-  return { stats, disposable, wellbeing, gone, founded, evaded, unemployed, aiDisplaced, reemployed, trapped, essentialRatio: essentialR };
+  return { stats, disposable, wellbeing, gone, founded, evaded, unemployed, aiDisplaced, reemployed, trapped, retiredAt, essentialRatio: essentialR };
 }
 
 // 정부 평가 — 평행세계("다른 제도였다면")를 모른다. 시민이 실제로 아는 것만 쓴다:
@@ -572,7 +683,8 @@ function judge(
     for (let i = 0; i < n; i++) {
       if (!Number.isFinite(row[i])) continue;
       const e = sum.get(clsOf[i]) ?? { s: 0, k: 0 };
-      e.s += row[i] - (ref[i] ?? row[i]);
+      const rAt = w.retiredAt[i];
+      e.s += row[i] - (rAt !== null && y >= rAt ? w.wellbeing[rAt - 1][i] : ref[i] ?? row[i]);
       e.k++;
       sum.set(clsOf[i], e);
     }
@@ -589,7 +701,10 @@ function judge(
       }
       alive++;
       const wb = row[i];
-      const me = 0.35 * (wb - (ref[i] ?? wb)) + 0.15 * (prevRow && Number.isFinite(prevRow[i]) ? wb - prevRow[i] : 0);
+      const rAt = w.retiredAt[i];
+      const refI = rAt !== null && y >= rAt ? w.wellbeing[rAt - 1][i] : ref[i] ?? wb;
+      const recent = rAt === y ? 0 : prevRow && Number.isFinite(prevRow[i]) ? wb - prevRow[i] : 0;
+      const me = 0.35 * (wb - refI) + 0.15 * recent;
       const pe = sum.get(clsOf[i]);
       const peers = pe ? 0.2 * (pe.s / Math.max(1, pe.k)) : 0;
       const raw = me + peers + nation + lean[i] + honeymoon;
@@ -649,6 +764,7 @@ export function simulateSociety(
         employed: true,
         unempYears: 0,
         lostWage: 0,
+        retired: false,
       });
       names.push(
         SURNAMES[Math.floor(rand() * SURNAMES.length)] + GIVEN[Math.floor(rand() * GIVEN.length)],
@@ -659,9 +775,11 @@ export function simulateSociety(
   for (const p of people) p.base0 = p.base;
   // 같은 사람들, 같은 운(seed), 같은 AI 충격으로 두 세계를 산다.
   const sched = opts.schedule && opts.schedule.length > 0 ? opts.schedule : [spec.policy];
-  const base = runWorld([spec.baseline], ai, people, years, seed + 1, null, null);
+  const shocks = spec.shocks ?? DEFAULT_AI_SHOCKS;
+  const aging = spec.agingRate ?? 0;
+  const base = runWorld([spec.baseline], ai, shocks, aging, people, years, seed + 1, null, null);
   const ref = base.wellbeing[0] ?? [];
-  const pol = runWorld(sched, ai, people, years, seed + 1, ref, base.essentialRatio);
+  const pol = runWorld(sched, ai, shocks, aging, people, years, seed + 1, ref, base.essentialRatio);
   const lean = people.map(() => (rand() * 2 - 1) * 0.03); // 원래 정부에 호의적인지 (사람마다 고정)
   const clsOf = people.map((p) => p.cls.name);
   const baseStance = judge(base, ref, clsOf, lean);
