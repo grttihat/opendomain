@@ -17,6 +17,7 @@ import {
 } from "@/lib/sim/society";
 import SocietyVillage, { OPPOSE, SUPPORT } from "./SocietyVillage";
 import SocietyGame from "./SocietyGame";
+import PrimitiveGame from "./PrimitiveGame";
 import { splitSummary } from "@/lib/sim/societyGame";
 import type { IncomingIdea } from "@/lib/sim/societyCrisis";
 import { SCENARIOS } from "@/lib/sim/societyPresets";
@@ -40,7 +41,7 @@ export default function SocietyPanel({
 }: {
   initialIdea: string;
   presetSpec?: SocietySpec | null; // 미리 만든 설정으로 시작 (데모·테스트용)
-  onInvent?: (q: { crisisTitle: string; problem: string }) => void;
+  onInvent?: (q: { crisisTitle: string; problem: string; origin?: "society" | "market" | "primitive" }) => void;
   incoming?: IncomingIdea | null;
   onIncomingDone?: () => void;
   onCloseRoom?: () => void;
@@ -57,6 +58,7 @@ export default function SocietyPanel({
   const [mode, setMode] = useState<"game" | "sandbox">("game");
   const [followId, setFollowId] = useState<number | null>(null); // 게임에서 따라가는 주민
   const [customOpen, setCustomOpen] = useState(false);
+  const [primitive, setPrimitive] = useState(false); // 🌱 처음부터 모드
   const jump = SCENARIOS.find((sc) => sc.id === "korea2027");
   const startScenario = (next: SocietySpec) => {
     setSpec(next);
@@ -107,6 +109,16 @@ export default function SocietyPanel({
     <>
       <div className="flex-1 overflow-y-auto px-4 pb-10">
         <div className="mx-auto flex max-w-[560px] flex-col gap-3">
+          {primitive && (
+            <PrimitiveGame
+              onExit={() => setPrimitive(false)}
+              onClose={onCloseRoom}
+              onInvent={onInvent}
+              incoming={incoming?.origin === "primitive" ? incoming : null}
+              onIncomingDone={onIncomingDone}
+            />
+          )}
+
           {/* 시작 — 🌱 처음부터 / ⏩ 자본주의로 점프. 다른 사회(계획경제·복지국가 등)는
               출발점이 아니라 플레이하다 거쳐 가거나 도착하는 곳이다 (엔진엔 남아 있음). */}
           {!spec && (
@@ -118,19 +130,23 @@ export default function SocietyPanel({
                 </p>
               </div>
 
-              <div className="flex gap-3 rounded-[24px] bg-white/[0.04] p-4 text-left opacity-70">
+              <button
+                type="button"
+                onClick={() => setPrimitive(true)}
+                className="flex gap-3 rounded-[24px] bg-white/[0.08] p-4 text-left ring-1 ring-emerald-300/20 transition-colors hover:bg-white/[0.14]"
+              >
                 <span className="text-[34px] leading-none">🌱</span>
                 <span className="flex flex-1 flex-col gap-1">
                   <span className="flex items-center gap-2">
                     <span className="text-[16px] font-medium text-text-primary">처음부터</span>
-                    <span className="rounded-full bg-white/[0.1] px-2 py-0.5 text-[11px] text-text-muted">준비 중</span>
+                    <span className="rounded-full bg-emerald-400/15 px-2 py-0.5 text-[11px] text-emerald-200">수렵채집 → 부족 농경</span>
                   </span>
                   <span className="text-[13px] leading-relaxed text-text-secondary">
                     처지가 다른 사람들이 빈 섬에 도착해요. 아직 아무 제도도 없어요. 나눔·소유·법·돈을 하나씩 발명하며
                     사회를 키워요.
                   </span>
                 </span>
-              </div>
+              </button>
 
               {jump && (
                 <button
@@ -222,7 +238,7 @@ export default function SocietyPanel({
               onSandbox={() => setMode("sandbox")}
               onClose={onCloseRoom}
               onInvent={onInvent}
-              incoming={incoming}
+              incoming={incoming?.origin === "society" ? incoming : null}
               onIncomingDone={onIncomingDone}
             />}
 

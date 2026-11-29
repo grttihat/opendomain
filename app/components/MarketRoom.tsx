@@ -125,7 +125,7 @@ export default function MarketRoom({
   initialIdea: string;
   // 가상사회 게임 ↔ 사고확장기 왕복. 닫혀 있어도 게임 상태를 지키려고
   // 컴포넌트는 언마운트하지 않고 숨기기만 한다.
-  onInvent?: (q: { crisisTitle: string; problem: string; origin?: "society" | "market" }) => void;
+  onInvent?: (q: { crisisTitle: string; problem: string; origin?: "society" | "market" | "primitive" }) => void;
   incoming?: IncomingIdea | null;
   onIncomingDone?: () => void;
 }) {
@@ -382,7 +382,7 @@ export default function MarketRoom({
         <SocietyPanel
           initialIdea={initialIdea}
           onInvent={onInvent}
-          incoming={incoming?.origin === "society" ? incoming : null}
+          incoming={incoming && incoming.origin !== "market" ? incoming : null}
           onIncomingDone={onIncomingDone}
           onCloseRoom={onClose}
         />

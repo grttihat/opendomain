@@ -2,6 +2,34 @@ import { NextResponse } from "next/server";
 import { callLLM, pickProvider } from "@/lib/llm";
 import { modelFor } from "@/lib/constants";
 import { normalizeInventedCard } from "@/lib/sim/societyCrisis";
+import { normalizePrimCard } from "@/lib/sim/primitiveGame";
+
+// 🌱 처음부터(원시 마을)용 — 돈·세금이 없는 무리의 부품
+const PRIM_SYSTEM = `너는 원시 공동체 규칙 번역가다. 사용자가 사고확장으로 발명한 규칙을, 20여 명의 수렵채집·초기 농경 무리를 움직이는 시뮬레이션 엔진의 "부품 조합"으로 정직하게 옮긴다. 이 마을에는 돈·세금·시장이 없다. 식량, 나눔, 건강, 신뢰, 다툼으로 움직인다.
+
+## 부품: 규칙(program)
+- target: 누구에게? "all"(모두) | "weak"(아이·노인·아픈 사람) | "hungry"(굶주린 사람) | "adults"(일하는 어른)
+- join: 대상 중 따르는/참여하는 비율 0.05~0.95
+- cost: 참여자 1명당 무리가 내놓는 식량 (연, 0~3)
+- effects: 참여자에게 생기는 변화 (메커니즘이 실제로 건드리는 것만)
+  - food: 받는 식량 (연, 0~3)
+  - effort: 일할 의욕 (-0.15~0.15)
+  - health: 돌봄·건강 회복 (0~0.15)
+  - trust: 무리의 신뢰에 보태는 정도 (0~0.05)
+  - belonging: 소속감 (0~0.08)
+  - meaning: 삶의 의미 (0~0.08)
+  - honesty: 도둑질이 줄어드는 정도 (0~0.6)
+- hypothesis: effects 중 크기가 확인되지 않은 것의 키 목록 (대부분 해당). 정직하게.
+
+## tier
+- 1: 부품으로 표현됨, 가정 없음 / 2: 표현되지만 효과 크기가 가정 / 3: 이 부품들로 표현할 수 없음(program 비움, unmodeled에 무엇이 필요한지)
+
+## 그 밖에
+- title: 규칙 이름 (10자 이내, 쉬운 말). emoji: 마을에 세울 것 하나. desc: 무엇을 하고 무엇을 감수하는지 한두 문장.
+- unmodeled: 옮기지 못한 효과 한 문장 (없으면 빈 문자열).
+
+출력 형식:
+{"title":"...","emoji":"🧺","desc":"...","tier":2,"program":{"target":"weak","join":0.8,"cost":1,"effects":{"food":1.5,"belonging":0.03},"hypothesis":["belonging"]},"unmodeled":""}`;
 
 export const runtime = "nodejs";
 
@@ -43,6 +71,7 @@ taxRate(%p), topTax(%p), basicIncome(월 만원), minLiving(월 만원), unemplo
 {"title":"...","emoji":"🏋️","desc":"...","tier":2,"program":{"target":"aiRisk","join":0.4,"joinValue":"security","costPer":300,"effects":{"reemploy":0.2,"belonging":0.02},"hypothesis":["reemploy"]},"deltas":{"aiTax":5},"unmodeled":"..."}`;
 
 type Body = {
+  engine?: "society" | "primitive";
   idea?: { title?: string; summary?: string };
   crisis?: string | null;
   problem?: string | null;
@@ -80,11 +109,12 @@ export async function POST(req: Request) {
       model: modelFor(choice.provider, "flash"),
       temperature: 0.2,
       messages: [
-        { role: "system", content: SYSTEM },
+        { role: "system", content: body.engine === "primitive" ? PRIM_SYSTEM : SYSTEM },
         { role: "user", content: user },
       ],
     });
-    const card = normalizeInventedCard(JSON.parse(content), title);
+    const parsed = JSON.parse(content);
+    const card = body.engine === "primitive" ? normalizePrimCard(parsed, title) : normalizeInventedCard(parsed, title);
     return NextResponse.json({ card });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

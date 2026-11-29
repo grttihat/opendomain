@@ -62,7 +62,7 @@ function PageInner() {
   const [quest, setQuest] = useState<InventQuest | null>(null);
   const [incoming, setIncoming] = useState<IncomingIdea | null>(null);
   const questIdeas = quest ? combinedIdeas.filter((c) => c.createdAt >= quest.startedAt).slice(0, 5) : [];
-  const startInvent = (q: { crisisTitle: string; problem: string; origin?: "society" | "market" }) => {
+  const startInvent = (q: { crisisTitle: string; problem: string; origin?: "society" | "market" | "primitive" }) => {
     setQuest({ ...q, origin: q.origin ?? "society", startedAt: Date.now() });
     setMarketOpen(false);
     startTopicDraft();
@@ -399,7 +399,8 @@ function PageInner() {
         <div className="safe-top fixed left-1/2 top-2 z-40 flex w-[min(560px,calc(100%-24px))] -translate-x-1/2 flex-col gap-2 rounded-2xl bg-[#1d1a10]/95 p-3 shadow-lg ring-1 ring-amber-300/30">
           <div className="flex items-center gap-2">
             <span className="flex-1 text-[12px] text-amber-200">
-              {quest.origin === "market" ? "🛍️ 가상시장 멈춤" : "🎮 게임 멈춤"} · 「{quest.crisisTitle}」 해법 찾는 중
+              {quest.origin === "market" ? "🛍️ 가상시장 멈춤" : quest.origin === "primitive" ? "🌱 마을 멈춤" : "🎮 게임 멈춤"} · 「
+              {quest.crisisTitle}」 해법 찾는 중
               <span className="block text-[11px] text-text-muted">
                 {questIdeas.length > 0
                   ? "조합으로 나온 아이디어를 게임에 가져갈 수 있어요."
