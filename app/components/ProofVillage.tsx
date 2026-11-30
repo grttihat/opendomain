@@ -14,6 +14,7 @@ import {
   parallelTown,
   proofNote,
   replay,
+  rumorChain,
   stepDay,
   voiceFor,
   type Action,
@@ -116,6 +117,20 @@ export default function ProofVillage({
     const saved = load();
     const idea = seedIdea.trim();
     if (saved && (!idea || idea === saved.sourceIdea)) {
+      // 예전 저장본에는 없던 칸을 채운다 (맞서는 사람·소문·찾아오는 주민)
+      const fresh = makeTown();
+      saved.base = {
+        ...fresh,
+        ...saved.base,
+        opponent: saved.base.opponent ?? null,
+        anger: saved.base.anger ?? 0,
+        opposed: saved.base.opposed ?? 0,
+        rumors: saved.base.rumors ?? [],
+        links: saved.base.links ?? [],
+        requests: saved.base.requests ?? [],
+        stats: saved.base.stats ?? fresh.stats,
+        people: saved.base.people.map((p) => ({ ...p, doubt: p.doubt ?? 0 })),
+      };
       setBase(saved.base);
       setActions(saved.actions);
       setVersions(saved.versions);
@@ -251,13 +266,16 @@ export default function ProofVillage({
       const p = shown?.people[id];
       if (!p) return { icon: null };
       const tht = shown?.thought;
+      if (!mirror && shown?.requests.some((r) => r.person === id && !r.done)) return { icon: "❗", iconColor: "#ffd84b" };
+      if (!mirror && shown?.opponent === id && shown.anger > 0.2) return { icon: "😠" };
+      if (tht && p.doubt > 0.15 && !p.using) return { icon: "💢" };
       if (tht && (p.using || (tht.mode === "rule" && shown?.enacted))) return { icon: tht.emoji, faded: p.health < 40 };
       if (tht && p.refusedFor) return { icon: "✕", iconColor: "#ff8a8a", faded: p.health < 40 };
       if (p.mood > 72) return { icon: "♪", iconColor: "#ffd84b" };
       if (p.mood < 35) return { icon: "…", iconColor: "#9ab" , faded: true };
       return { icon: null, faded: p.health < 40 };
     },
-    [shown],
+    [shown, mirror],
   );
   const zoneMood = useCallback(
     (i: number): ZoneMood => {
@@ -358,6 +376,8 @@ export default function ProofVillage({
         fill
         avatar={!mirror}
         placing={placing}
+        links={mirror ? null : shown.links}
+        seekers={mirror ? null : shown.requests.filter((r) => !r.done).map((r) => r.person)}
         zoneMood={zoneMood}
         centerMood={centerMood}
         civic={civic}
@@ -419,6 +439,16 @@ export default function ProofVillage({
               {th.emoji} {th.title} v{th.version} ·{" "}
               {!town.placed ? "손에 들고 있어요" : th.mode === "rule" ? (town.enacted ? "시행 중" : "받아들여지기 전") : `쓰는 사람 ${users}명`}
             </span>
+            {town.opponent !== null && town.anger > 0.15 && (
+              <span className="rounded-full bg-red-500/40 px-2.5 py-1 text-[12px] text-white">
+                😠 {town.people[town.opponent].name} 반대 중 {"▮".repeat(Math.ceil(town.anger * 4))}
+              </span>
+            )}
+            {town.requests.filter((r) => !r.done).length > 0 && (
+              <span className="animate-pulse rounded-full bg-amber-400/60 px-2.5 py-1 text-[12px] text-black">
+                ❗ 찾아온 사람 {town.requests.filter((r) => !r.done).length}
+              </span>
+            )}
             {revising && <span className="pv-in rounded-full bg-amber-500/60 px-2 py-1 text-[11px] text-white">✨ 생각 고치는 중…</span>}
           </div>
         )}
@@ -483,9 +513,19 @@ export default function ProofVillage({
       {person && talk && th && (() => {
         const ap = appraise(person, th);
         const pending = actions.some((a) => a.day === town.day + 1 && "target" in a && a.target === person.id);
+        const req = town.requests.find((r) => r.person === person.id && !r.done);
+        const answered = req && actions.some((a) => a.kind === "answer" && a.request === req.id);
+        const heard = town.rumors.find((r) => !r.good && r.holders.includes(person.id));
+        const isOpp = town.opponent === person.id && town.anger > 0.15;
         const line =
           talk.reply ??
-          (person.using
+          (req && !answered
+            ? req.text
+            : isOpp
+              ? `${th.title} 때문에 속이 터져요. 두고 봐요.`
+              : heard && !person.using
+                ? `${rumorChain(th)[Math.min(heard.level, rumorChain(th).length - 1)]}… 정말이야?`
+                : person.using
             ? th.praise
             : th.mode === "rule" && town.enacted
               ? th.praise
@@ -493,11 +533,43 @@ export default function ProofVillage({
                 ? voiceFor(th, person.refusedFor)
                 : concernOf(person).text);
         const opts: { label: string; cost: number; run: () => string }[] = [];
+        if (req && !answered) {
+          opts.push({
+            label: req.kind === "favor" ? "🤝 도와준다" : req.kind === "complaint" ? "🙇 사과하고 이야기를 듣는다" : "😊 고맙다고 한다",
+            cost: req.kind === "thanks" ? 0 : 1,
+            run: () => {
+              record({ kind: "answer", request: req.id, accept: true });
+              return req.kind === "favor" ? "고마워요! 바로 해 볼게요." : req.kind === "complaint" ? "…그래도 들어줘서 조금 낫네요." : "제 친구들한테도 말해 줄게요!";
+            },
+          });
+          opts.push({
+            label: req.kind === "complaint" ? "🙅 내 탓이 아니라고 한다" : "🙅 지금은 어렵다고 한다",
+            cost: 0,
+            run: () => {
+              record({ kind: "answer", request: req.id, accept: false });
+              return req.kind === "complaint" ? "흥, 그럴 줄 알았어요." : "…알겠어요.";
+            },
+          });
+        }
+        if (heard || person.doubt > 0.1)
+          opts.push({
+            label: "🧹 소문을 바로잡아 준다",
+            cost: 1,
+            run: () => {
+              record({ kind: "correct", thought: th.id, target: person.id });
+              return "아, 그런 거였구나. 괜히 걱정했네.";
+            },
+          });
         opts.push({
           label: "💬 이야기를 들어준다",
           cost: 1,
           run: () => {
             record({ kind: "listen", target: person.id });
+            if (isOpp) {
+              const v = th.sideEffect && person.job.includes(th.sideEffect.job) ? th.sideEffect.text : voiceFor(th, ap.reason);
+              addFrag("price", v, person.name);
+              return `${v}… 나도 먹고살아야 하잖아요. 그래도 들어줘서 좀 낫네요.`;
+            }
             const c = concernOf(person);
             addFrag(c.need, c.text, person.name);
             return `${c.text}… 들어줘서 고마워.`;
@@ -669,6 +741,22 @@ export default function ProofVillage({
                       ))
                     )}
                     {th?.harmOthers && <p className="text-[13px]">⚠️ {th.harmOthers.text}</p>}
+                  </div>
+                  <div>
+                    <p className="text-[13px] font-semibold">🌪️ 마을의 반응</p>
+                    {note.opponent ? (
+                      <p className="text-[13px]">
+                        😠 {note.opponent.name}({note.opponent.job})의 반대 {note.opponent.acts}번을 견디며
+                      </p>
+                    ) : (
+                      <p className="text-[13px]">뚜렷하게 맞서는 사람은 없었어요.</p>
+                    )}
+                    <p className="text-[13px]">
+                      👎 나쁜 소문을 들은 사람 {note.rumorsBad}명 · 🧹 바로잡은 소문 {note.corrected}번
+                    </p>
+                    <p className="text-[13px]">
+                      ❗ 찾아온 부탁에 답함 {note.answered}번 · 내버려 둠 {note.ignored}번
+                    </p>
                   </div>
                   {note.assumptions.length > 0 && (
                     <div>

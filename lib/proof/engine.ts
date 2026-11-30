@@ -40,6 +40,7 @@ export type Thought = {
   voices: Partial<Record<NeedKey, string>>; // 망설이는 이유별 속마음
   praise: string; // 쓰는 사람의 한마디
   assumptions: string[]; // 근거가 약한 가정
+  rumors?: string[]; // 나쁜 소문이 전해질수록 과장되는 순서 (예: "세탁이 늦대" → "세탁을 안 한대" → "병이 옮는대")
 };
 
 export type Traits = { frugal: number; curious: number; wary: number; social: number; proud: number; caring: number };
@@ -65,7 +66,13 @@ export type Person = {
   refusedFor: NeedKey | "price" | null; // 거절한 가장 큰 이유
   opinion: number; // 제도에 대한 마음 -1~1
   unemployed: boolean;
+  doubt: number; // 나쁜 소문으로 쌓인 의심 0~0.4 — 생각을 실제보다 나쁘게 본다
 };
+
+// 소문 — 친구 관계를 따라 퍼지고, 나쁜 소문은 전해질수록 과장된다
+export type Rumor = { id: string; good: boolean; born: number; level: number; holders: number[]; source: number };
+// 주민이 나를 찾아온다 — 부탁·항의·고마움
+export type Request = { id: string; person: number; kind: "favor" | "complaint" | "thanks"; text: string; day: number; done: boolean };
 
 export type Action =
   | { day: number; kind: "place"; thought: string; hood: number | null }
@@ -73,7 +80,9 @@ export type Action =
   | { day: number; kind: "spread"; thought: string; target: number }
   | { day: number; kind: "invite"; thought: string; target: number }
   | { day: number; kind: "meeting"; thought: string }
-  | { day: number; kind: "listen"; target: number };
+  | { day: number; kind: "listen"; target: number }
+  | { day: number; kind: "correct"; thought: string; target: number } // 소문 바로잡기
+  | { day: number; kind: "answer"; request: string; accept: boolean }; // 찾아온 사람에게 답하기
 
 export type Town = {
   day: number;
@@ -84,6 +93,13 @@ export type Town = {
   placed: { hood: number | null; day: number } | null;
   enacted: boolean; // rule: 시행 중
   log: string[]; // 그날 일어난 일 (화면용)
+  opponent: number | null; // 맞서는 사람
+  anger: number; // 그 사람의 분노 0~1
+  opposed: number; // 맞서는 행동을 한 횟수
+  rumors: Rumor[];
+  links: { from: number; to: number; good: boolean }[]; // 오늘 오간 소문 (화면용)
+  requests: Request[];
+  stats: { corrected: number; answered: number; ignored: number };
 };
 
 export const HOODS = ["시장 골목", "공장 마을", "언덕 주택가", "강변 다세대"];
@@ -165,7 +181,23 @@ function needsOf(age: number, t: Traits, living: number): Record<NeedKey, number
 }
 
 export function makeTown(seed = 11): Town {
-  const t: Town = { day: 0, seed, rng: seed >>> 0, people: [], thought: null, placed: null, enacted: false, log: [] };
+  const t: Town = {
+    day: 0,
+    seed,
+    rng: seed >>> 0,
+    people: [],
+    thought: null,
+    placed: null,
+    enacted: false,
+    log: [],
+    opponent: null,
+    anger: 0,
+    opposed: 0,
+    rumors: [],
+    links: [],
+    requests: [],
+    stats: { corrected: 0, answered: 0, ignored: 0 },
+  };
   t.people = SEEDS.map(([name, age, job, hood, [frugal, curious, wary, social, proud, caring], living], id) => {
     const traits = { frugal, curious, wary, social, proud, caring };
     return {
@@ -189,6 +221,7 @@ export function makeTown(seed = 11): Town {
       quit: null,
       refusedFor: null,
       opinion: 0,
+      doubt: 0,
       unemployed: job.includes("준비") || job === "은퇴",
     };
   });
@@ -219,7 +252,7 @@ export function appraise(p: Person, th: Thought) {
       ? th.price * (0.2 + (p.living / 100) * 1.2) * (0.5 + p.traits.frugal)
       : th.price * (1.2 - p.living / 100) * (0.5 + p.traits.frugal);
   if (priceBurden > worst.v) worst = { key: "price", v: priceBurden };
-  return { score: gain - cost - priceBurden, reason: worst.key };
+  return { score: gain - cost - priceBurden - p.doubt, reason: worst.key };
 }
 
 export function voiceFor(th: Thought, key: NeedKey | "price"): string {
@@ -253,6 +286,31 @@ export function stepDay(prev: Town, actions: Action[]): Town {
     if (a.kind === "listen") {
       const p = ps[a.target];
       p.affinity = clamp(p.affinity + 12);
+      if (a.target === t.opponent) t.anger = Math.max(0, t.anger - 0.25); // 속상한 이야기를 들어주면 누그러진다
+      continue;
+    }
+    if (a.kind === "answer") {
+      const rq = t.requests.find((r) => r.id === a.request);
+      if (!rq || rq.done) continue;
+      rq.done = true;
+      const p = ps[rq.person];
+      if (a.accept) {
+        t.stats.answered++;
+        p.affinity = clamp(p.affinity + 15);
+        if (rq.kind === "favor" && th) {
+          p.aware = true;
+          if (th.mode !== "rule") {
+            p.using = true;
+            p.usedSince = t.day;
+            p.refusedFor = null;
+          } else p.opinion = Math.min(1, p.opinion + 0.2);
+          t.log.push(`🤝 ${p.name}의 부탁을 들어줬어요`);
+        }
+        if (rq.kind === "complaint" && rq.person === t.opponent) t.anger = Math.max(0, t.anger - 0.3);
+        if (rq.kind === "thanks" && th) spreadRumor(t, rq.person, true);
+      } else {
+        p.affinity = clamp(p.affinity - 8);
+      }
       continue;
     }
     if (!th || a.thought !== th.id) continue;
@@ -276,12 +334,22 @@ export function stepDay(prev: Town, actions: Action[]): Town {
       } else {
         p.refusedFor = reason;
         t.log.push(`🙅 ${p.name}: "${voiceFor(th, reason)}"`);
+        if (luck(t, p.id, 20) < 0.5) spreadRumor(t, p.id, false);
       }
     } else if (a.kind === "spread") {
       const p = ps[a.target];
       for (const f of p.friends) ps[f].aware = true;
       p.affinity = clamp(p.affinity - 3);
       t.log.push(`📣 ${p.name}이(가) 친구들에게 ${th.title} 이야기를 했어요`);
+    } else if (a.kind === "correct") {
+      const p = ps[a.target];
+      const had = t.rumors.some((r) => !r.good && r.holders.includes(p.id));
+      for (const r of t.rumors) if (!r.good) r.holders = r.holders.filter((h) => h !== p.id);
+      p.doubt = Math.max(0, p.doubt - 0.25);
+      if (had) {
+        t.stats.corrected++;
+        t.log.push(`🧹 ${p.name}에게 소문을 바로잡아 줬어요`);
+      }
     } else if (a.kind === "invite") {
       const p = ps[a.target];
       p.aware = true;
@@ -332,6 +400,103 @@ export function stepDay(prev: Town, actions: Action[]): Town {
         p.quit = t.day;
         p.refusedFor = appraise(p, th).reason;
         t.log.push(`↩️ ${p.name}이(가) ${th.title}을(를) 그만뒀어요 — "${voiceFor(th, p.refusedFor)}"`);
+        spreadRumor(t, p.id, false);
+      }
+    }
+  }
+
+  // 2-1) 소문이 퍼진다 — 마당발일수록 멀리, 나쁜 소문은 갈수록 과장된다
+  t.links = [];
+  if (th && t.placed) {
+    // 소문은 40일쯤 지나면 잊힌다 — 그래서 물결처럼 왔다 간다
+    t.rumors = t.rumors.filter((r) => t.day - r.born < 40 + r.level * 5);
+    for (const r of t.rumors) {
+      const chain = rumorChain(th);
+      if (!r.good) r.level = Math.min(chain.length - 1, Math.floor((t.day - r.born) / 5));
+      const tellers = r.holders.slice(0, 12);
+      for (const hId of tellers) {
+        const h = ps[hId];
+        for (const f of h.friends) {
+          if (r.holders.includes(f)) continue;
+          if (luck(t, hId * 100 + f, 30 + (r.good ? 1 : 0)) < 0.025 * (0.4 + h.traits.social)) {
+            r.holders.push(f);
+            if (t.links.length < 14) t.links.push({ from: hId, to: f, good: r.good });
+          }
+        }
+      }
+      for (const hId of r.holders) {
+        const q = ps[hId];
+        if (r.good) {
+          q.aware = true;
+          q.doubt = Math.max(0, q.doubt - 0.01);
+        } else q.doubt = Math.min(0.4, q.doubt + 0.004 * (1 + r.level));
+      }
+    }
+    // 만족한 사용자는 가끔 좋은 소문을 낸다
+    for (const p of ps) {
+      if (p.using && p.usedSince !== null && t.day - p.usedSince === 10 && appraise(p, th).score > 0.1) spreadRumor(t, p.id, true);
+    }
+  }
+
+  // 2-2) 맞서는 사람 — 가장 손해 보거나 가장 반대하는 사람이 스스로 움직인다
+  if (th && t.placed) {
+    if (t.opponent === null) t.opponent = pickOpponent(t, th);
+    const op = t.opponent !== null ? ps[t.opponent] : null;
+    if (op) {
+      const threat = th.mode === "rule" ? (t.enacted ? 0.6 : 0.4) : ps.filter((p) => p.using).length / ps.length;
+      t.anger = Math.max(0, Math.min(1, t.anger + 0.02 * (threat + (th.sideEffect && op.job.includes(th.sideEffect.job) ? 0.5 : 0)) - 0.004));
+      if (luck(t, op.id, 40) < 0.3 * t.anger) {
+        // 영향력 있는 사람부터 노린다 — 아직 정하지 않았거나 막 쓰기 시작한 사람
+        const targets = ps
+          .filter((p) => p.id !== op.id && p.age >= 13 && (th.mode === "rule" ? p.opinion > -0.05 : !p.refusedFor))
+          .sort((a, b) => b.traits.social + b.friends.length * 0.1 - (a.traits.social + a.friends.length * 0.1));
+        const target = targets[Math.floor(luck(t, op.id, 41) * Math.min(5, targets.length))];
+        if (target) {
+          t.opposed++;
+          const chain = rumorChain(th);
+          target.doubt = Math.min(0.4, target.doubt + 0.12);
+          if (th.mode === "rule") target.opinion = Math.max(-1, target.opinion - 0.12);
+          spreadRumor(t, target.id, false, 1);
+          if (t.links.length < 14) t.links.push({ from: op.id, to: target.id, good: false });
+          t.log.push(`😠 ${op.name}이(가) ${target.name}에게: "${chain[Math.min(1, chain.length - 1)]}"`);
+        }
+      }
+    }
+  }
+
+  // 2-3) 주민이 나를 찾아온다
+  if (th && t.placed) {
+    t.requests = t.requests.filter((r) => !r.done || t.day - r.day < 3);
+    for (const r of t.requests) {
+      if (!r.done && t.day - r.day > 5) {
+        r.done = true;
+        t.stats.ignored++;
+        ps[r.person].affinity = clamp(ps[r.person].affinity - 10);
+        if (r.person === t.opponent) t.anger = Math.min(1, t.anger + 0.15);
+        t.log.push(`😞 ${ps[r.person].name}: "끝내 대답이 없네…"`);
+      }
+    }
+    const open = t.requests.filter((r) => !r.done).length;
+    if (open < 2 && t.day % 3 === 0) {
+      const pick = (k: number, pool: Person[]) => pool[Math.floor(luck(t, t.day, 50 + k) * pool.length)];
+      const op = t.opponent !== null ? ps[t.opponent] : null;
+      const thankers = ps.filter((p) => p.using && p.usedSince !== null && t.day - p.usedSince > 14 && appraise(p, th).score > 0.05);
+      const askers = ps.filter((p) => p.aware && !p.using && appraise(p, th).score > -0.05 && p.age >= 13);
+      const roll = luck(t, t.day, 60);
+      let rq: Request | null = null;
+      if (op && t.anger > 0.35 && roll < 0.35 && !t.requests.some((r) => r.person === op.id && !r.done)) {
+        rq = { id: `r${t.day}c`, person: op.id, kind: "complaint", text: th.sideEffect && op.job.includes(th.sideEffect.job) ? `당신 때문에 ${th.sideEffect.text.replace(/요$/, "")}… 어떻게 할 거예요?` : `${th.title}, 우리 마을엔 안 맞아요. 당장 거둬요.`, day: t.day, done: false };
+      } else if (thankers.length && roll < 0.65) {
+        const p = pick(1, thankers);
+        rq = { id: `r${t.day}t`, person: p.id, kind: "thanks", text: `덕분이에요! ${th.praise}`, day: t.day, done: false };
+      } else if (askers.length) {
+        const p = pick(2, askers);
+        const who = p.friends.map((f) => ps[f]).find((f) => f.age < 30) ?? p;
+        rq = { id: `r${t.day}f`, person: p.id, kind: "favor", text: th.mode === "rule" ? `${th.title}… 우리 같은 사람한텐 어떤지 좀 설명해 줄래요?` : `${who.id === p.id ? "나" : who.name}도 ${th.title} 좀 써 볼 수 있을까요? 어떻게 하는지 알려줘요`, day: t.day, done: false };
+      }
+      if (rq && !t.requests.some((r) => r.person === rq!.person && !r.done)) {
+        t.requests.push(rq);
+        t.log.push(`❗ ${ps[rq.person].name}이(가) 당신을 찾아와요`);
       }
     }
   }
@@ -406,6 +571,11 @@ export type ProofNote = {
   vsParallel: { all: Dims; users: Dims }; // 평행 마을 대비 차이
   sideHit: { name: string; job: string; drop: number }[]; // ③ 부작용
   assumptions: string[];
+  opponent: { name: string; job: string; acts: number } | null; // 맞섬을 견뎠나
+  rumorsBad: number; // 퍼진 나쁜 소문의 사람 수
+  corrected: number;
+  answered: number;
+  ignored: number;
 };
 
 export function proofNote(t: Town, parallel: Town, actions: Action[]): ProofNote | null {
@@ -464,6 +634,11 @@ export function proofNote(t: Town, parallel: Town, actions: Action[]): ProofNote
     vsParallel: { all: diff(dims(t.people), dims(parallel.people)), users: diff(uNow, uPar) },
     sideHit: side,
     assumptions: th.assumptions,
+    opponent: t.opponent !== null ? { name: t.people[t.opponent].name, job: t.people[t.opponent].job, acts: t.opposed } : null,
+    rumorsBad: new Set(t.rumors.filter((r) => !r.good).flatMap((r) => r.holders)).size,
+    corrected: t.stats.corrected,
+    answered: t.stats.answered,
+    ignored: t.stats.ignored,
   };
 }
 
@@ -472,4 +647,33 @@ export function parallelTown(seedTown: Town, actions: Action[], days: number): T
   const base = structuredClone(seedTown);
   base.thought = null;
   return replay(base, actions.filter((a) => a.kind === "listen"), days);
+  // 소문·맞서는 사람·찾아오는 주민은 생각이 있어야 생기므로 평행 마을엔 없다
+}
+
+// --- 소문·맞서는 사람 도우미 ------------------------------------------------------------
+export function rumorChain(th: Thought): string[] {
+  if (th.rumors && th.rumors.length >= 2) return th.rumors;
+  const worst = (Object.entries(th.asks) as [NeedKey, number][]).sort((a, b) => b[1] - a[1])[0];
+  const base = worst ? voiceFor(th, worst[0]) : `${th.title}, 별로래`;
+  return [base, `${th.title} 쓰면 손해래`, `${th.title} 때문에 큰일 난 사람이 있대`];
+}
+export function rumorText(th: Thought, r: Rumor) {
+  return r.good ? `${th.title} 써 봤는데 ${th.praise}` : rumorChain(th)[Math.min(r.level, rumorChain(th).length - 1)];
+}
+function spreadRumor(t: Town, from: number, good: boolean, level = 0) {
+  const existing = t.rumors.find((r) => r.good === good && r.source === from);
+  if (existing) return;
+  t.rumors.push({ id: `${good ? "g" : "b"}${t.day}-${from}`, good, born: t.day - level * 5, level, holders: [from], source: from });
+  if (t.rumors.length > 12) t.rumors.shift();
+}
+function pickOpponent(t: Town, th: Thought): number | null {
+  const ps = t.people.filter((p) => p.age >= 18);
+  if (th.sideEffect) {
+    const hit = ps.find((p) => p.job.includes(th.sideEffect!.job));
+    if (hit) return hit.id;
+  }
+  const ranked = ps
+    .map((p) => ({ p, s: appraise(p, th).score - 0.2 * p.traits.proud - 0.1 * p.traits.social }))
+    .sort((a, b) => a.s - b.s);
+  return ranked[0] && ranked[0].s < 0 ? ranked[0].p.id : null;
 }

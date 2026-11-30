@@ -23,9 +23,10 @@ const SYSTEM = `너는 증명 마을의 번역가다. 사용자의 생각(제품
 - voices: asks의 각 need마다 망설이는 주민의 속마음 한마디 (16자 이내, 구어체)
 - praise: 써 보고 좋아하는 주민의 한마디 (16자 이내)
 - assumptions: 근거가 약한 가정 1~3개
+- rumors: 이 생각에 대해 나쁜 소문이 퍼질 때 전해질수록 과장되는 3단계 (각 16자 이내, 사실 → 부풀림 → 괴담 순. 예: "세탁이 좀 늦대" → "세탁을 제대로 안 한대" → "거기 옷에서 피부병 옮았대")
 
 출력 형식:
-{"title":"...","emoji":"👕","summary":"...","mode":"try","gives":{"money":0.7},"asks":{"health":0.5},"price":0.2,"spread":0.5,"harmOthers":null,"sideEffect":{"job":"옷가게","amount":0.8,"text":"..."},"voices":{"health":"남이 입던 건 찝찝해"},"praise":"면접 때 딱이었어","assumptions":["..."]}`;
+{"title":"...","emoji":"👕","summary":"...","mode":"try","gives":{"money":0.7},"asks":{"health":0.5},"price":0.2,"spread":0.5,"harmOthers":null,"sideEffect":{"job":"옷가게","amount":0.8,"text":"..."},"voices":{"health":"남이 입던 건 찝찝해"},"praise":"면접 때 딱이었어","assumptions":["..."],"rumors":["...","...","..."]}`;
 
 type Body = {
   idea?: string;

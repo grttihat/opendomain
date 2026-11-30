@@ -18,6 +18,7 @@ export const THOUGHT_PRESETS: Thought[] = [
     voices: { health: "남이 입던 건 찝찝해", identity: "내 옷이 아니면 나 같지 않아", time: "빌리고 반납하기 귀찮아" },
     praise: "면접 때 딱이었어",
     assumptions: ["빌려 입어도 옷값을 아낀 만큼 살림이 나아진다", "면접용 옷이 취업 기회를 조금 늘린다"],
+    rumors: ["세탁이 좀 늦대", "세탁을 제대로 안 한대", "거기 옷에서 피부병 옮았대"],
   },
   {
     id: "basic-income",
@@ -35,6 +36,7 @@ export const THOUGHT_PRESETS: Thought[] = [
     voices: { growth: "일 안 하는 사람만 좋은 거 아냐?", belonging: "내 세금으로 남을 먹여 살리는 건 싫어" },
     praise: "숨통이 좀 트였어",
     assumptions: ["재원(세금)은 모두가 고르게 나눠 낸다", "일하려는 마음은 크게 줄지 않는다"],
+    rumors: ["세금이 오른대", "일하는 사람만 손해래", "마을 금고가 바닥났대"],
   },
   {
     id: "rec-lens",
@@ -52,6 +54,7 @@ export const THOUGHT_PRESETS: Thought[] = [
     voices: { freedom: "몰래 찍히는 게 무서워", belonging: "녹화본으로 싸우게 될 거야" },
     praise: "일이 훨씬 빨라졌어",
     assumptions: ["안 쓰는 사람의 불안은 보급률에 비례해 커진다"],
+    rumors: ["렌즈 끼면 눈이 피곤하대", "렌즈로 다 찍고 다닌대", "녹화본이 회사에 팔린대"],
   },
   {
     id: "job-school",
@@ -69,5 +72,6 @@ export const THOUGHT_PRESETS: Thought[] = [
     voices: { time: "배울 시간이 어딨어", growth: "이 나이에 뭘 배워" },
     praise: "다시 일할 수 있을 것 같아",
     assumptions: ["배운 사람의 재취업 확률이 오른다"],
+    rumors: ["배워 봤자 소용없대", "나이 많으면 안 받아 준대", "거기 나온 사람 아무도 취직 못 했대"],
   },
 ];

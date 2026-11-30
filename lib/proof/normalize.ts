@@ -47,5 +47,6 @@ export function normalizeThought(raw: unknown, prev?: Thought): Thought {
     voices,
     praise: String(r.praise ?? "괜찮네").slice(0, 24),
     assumptions: Array.isArray(r.assumptions) ? r.assumptions.map(String).slice(0, 3) : [],
+    rumors: Array.isArray(r.rumors) ? r.rumors.map((x) => String(x).slice(0, 24)).slice(0, 3) : prev?.rumors,
   };
 }

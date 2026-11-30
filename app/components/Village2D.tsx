@@ -282,6 +282,8 @@ export default function Village2D({
   civic = null,
   avatar = false,
   placing = false,
+  links = null,
+  seekers = null,
 }: {
   people: VillagePerson[];
   segments: string[];
@@ -306,6 +308,8 @@ export default function Village2D({
   civic?: CivicView | null;
   avatar?: boolean; // 증명 마을: 나(아바타)가 걸어 다닌다 — 땅을 누르면 걷고, 사람을 누르면 걸어가서 말을 건다
   placing?: boolean; // 생각을 놓는 중이면 탭은 동네·광장을 고르는 데 쓴다
+  links?: { from: number; to: number; good: boolean }[] | null; // 오늘 오간 소문 — 사람과 사람 사이 선
+  seekers?: number[] | null; // 나를 찾아오는 사람들 — 아바타 쪽으로 걸어온다
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -337,6 +341,10 @@ export default function Village2D({
   civicRef.current = civic;
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
+  const linksRef = useRef(links);
+  linksRef.current = links;
+  const seekersRef = useRef(seekers);
+  seekersRef.current = seekers;
   // 아바타 — 광장 앞에서 시작
   const meRef = useRef({ x: DOOR.x, y: DOOR.y + 10, tx: DOOR.x, ty: DOOR.y + 10, step: 0, pick: null as number | null, ring: 0 });
 
@@ -463,7 +471,7 @@ export default function Village2D({
 
   // 재생 타이머
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || live) return;
     const id = window.setInterval(() => {
       setTick((t) => {
         if (t >= ticks) {
@@ -474,7 +482,7 @@ export default function Village2D({
       });
     }, TICK_MS / speed);
     return () => window.clearInterval(id);
-  }, [playing, speed, ticks]);
+  }, [playing, speed, ticks, live]);
 
   // 렌더 루프
   useEffect(() => {
@@ -517,7 +525,8 @@ export default function Village2D({
       const dt = Math.min(64, now - last) * speedRef.current;
       last = now;
       const tk = tickRef.current;
-      const moving = playingRef.current;
+      // 게임(live)에선 해를 넘기는 재생은 멈춰 있어도 사람들은 늘 걸어 다닌다
+      const moving = playingRef.current || liveRef.current;
       const rand = Math.random;
 
       // 이동
@@ -854,9 +863,40 @@ export default function Village2D({
         }
       }
 
+      // 소문 — 사람과 사람 사이를 오가는 점선 (초록 좋은 소문, 빨강 나쁜 소문)
+      const lk = linksRef.current;
+      if (lk && lk.length) {
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        ctx.lineDashOffset = -now / 60;
+        for (const l of lk) {
+          const a = agentsRef.current.find((g) => g.person.id === l.from);
+          const b = agentsRef.current.find((g) => g.person.id === l.to);
+          if (!a || !b || a.mode === "gone" || b.mode === "gone") continue;
+          ctx.strokeStyle = l.good ? "rgba(75,224,138,0.8)" : "rgba(255,90,90,0.8)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y - 8);
+          ctx.lineTo(b.x, b.y - 8);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
       // 나 (아바타)
       if (avatar) {
         const me = meRef.current;
+        // 나를 찾아오는 사람들은 내 쪽으로 걸어온다
+        for (const id of seekersRef.current ?? []) {
+          const ag = agentsRef.current.find((g) => g.person.id === id);
+          if (!ag || ag.mode === "gone" || ag.mode === "leaving") continue;
+          const d2 = Math.hypot(me.x - 10 - ag.x, me.y - ag.y);
+          if (d2 > 6) {
+            ag.tx = me.x - 10;
+            ag.ty = me.y;
+            ag.wait = 0;
+          } else ag.wait = 2000;
+        }
         const d = Math.hypot(me.tx - me.x, me.ty - me.y);
         const sp = 0.06 * dt;
         if (d > 1) {
