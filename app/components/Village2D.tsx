@@ -280,6 +280,8 @@ export default function Village2D({
   onZoneTap,
   centerMarker = null,
   civic = null,
+  avatar = false,
+  placing = false,
 }: {
   people: VillagePerson[];
   segments: string[];
@@ -302,6 +304,8 @@ export default function Village2D({
   onZoneTap?: (segIndex: number | "center" | "civic") => void;
   centerMarker?: string | null; // 시청 위 아이콘 (나라 전체 위기)
   civic?: CivicView | null;
+  avatar?: boolean; // 증명 마을: 나(아바타)가 걸어 다닌다 — 땅을 누르면 걷고, 사람을 누르면 걸어가서 말을 건다
+  placing?: boolean; // 생각을 놓는 중이면 탭은 동네·광장을 고르는 데 쓴다
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -331,6 +335,10 @@ export default function Village2D({
   const offsetRef = useRef({ x: 0, y: 0 });
   const civicRef = useRef(civic);
   civicRef.current = civic;
+  const onPickRef = useRef(onPick);
+  onPickRef.current = onPick;
+  // 아바타 — 광장 앞에서 시작
+  const meRef = useRef({ x: DOOR.x, y: DOOR.y + 10, tx: DOOR.x, ty: DOOR.y + 10, step: 0, pick: null as number | null, ring: 0 });
 
   // 표본: 사건 주인공을 먼저 넣고, 나머지는 그룹 비율대로.
   const sample = useMemo(() => {
@@ -846,6 +854,58 @@ export default function Village2D({
         }
       }
 
+      // 나 (아바타)
+      if (avatar) {
+        const me = meRef.current;
+        const d = Math.hypot(me.tx - me.x, me.ty - me.y);
+        const sp = 0.06 * dt;
+        if (d > 1) {
+          const m = Math.min(sp, d);
+          me.x += ((me.tx - me.x) / d) * m;
+          me.y += ((me.ty - me.y) / d) * m;
+          me.step += dt;
+        }
+        // 말 걸려는 사람에게 닿으면 대화를 연다
+        if (me.pick !== null) {
+          const ag = agentsRef.current.find((a) => a.person.id === me.pick);
+          if (ag) {
+            me.tx = ag.x + 8;
+            me.ty = ag.y;
+            ag.wait = 3000; // 기다려 준다
+            if (Math.hypot(ag.x + 8 - me.x, ag.y - me.y) < 4) {
+              const id = me.pick;
+              me.pick = null;
+              onPickRef.current(id);
+            }
+          } else me.pick = null;
+        }
+        const x = Math.round(me.x);
+        const y = Math.round(me.y);
+        const bob = Math.floor(me.step / 140) % 2;
+        if (me.ring > 0) {
+          me.ring -= dt;
+          ctx.strokeStyle = `rgba(255,216,75,${Math.max(0, me.ring / 600)})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(me.tx, me.ty, 6 + (600 - me.ring) / 60, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = "rgba(0,0,0,0.3)";
+        ctx.fillRect(x - 4, y + 1, 9, 2);
+        ctx.fillStyle = "#2d2d4a";
+        ctx.fillRect(x - 2, y - 3, 2, 3 + (bob ? 0 : -1));
+        ctx.fillRect(x + 1, y - 3, 2, 3 + (bob ? -1 : 0));
+        ctx.fillStyle = "#ffd84b";
+        ctx.fillRect(x - 3, y - 9, 7, 6);
+        ctx.fillStyle = "#f6c9a0";
+        ctx.fillRect(x - 2, y - 14, 5, 5);
+        ctx.fillStyle = "#1c1c1c";
+        ctx.fillRect(x - 2, y - 15, 5, 2);
+        ctx.fillStyle = "#ffd84b";
+        ctx.font = "bold 7px sans-serif";
+        ctx.fillText("나", x + 0.5, y - 20);
+      }
+
       // 계절 색감
       if (tintRef.current) {
         ctx.fillStyle = tintRef.current;
@@ -877,7 +937,7 @@ export default function Village2D({
       cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, [segments, centerName, layout, fill]);
+  }, [segments, centerName, layout, fill, avatar]);
 
   const onTap = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -895,7 +955,19 @@ export default function Village2D({
         best = ag;
       }
     }
-    if (best) {
+    if (avatar && !placing) {
+      const me = meRef.current;
+      if (best) {
+        me.pick = best.person.id; // 걸어가서 말을 건다
+        return;
+      }
+      me.pick = null;
+      me.tx = Math.max(4, Math.min(W - 4, wx));
+      me.ty = Math.max(16, Math.min(H - 4, wy));
+      me.ring = 600;
+      return;
+    }
+    if (best && !placing) {
       onPick(best.person.id);
       return;
     }
