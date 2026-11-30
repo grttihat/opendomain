@@ -21,6 +21,15 @@ export type Levers = {
   marketFreedom: number; // 시장 자유: 창업·가격·거래의 자유 % (0~100)
   pension: number; // 연금: 은퇴 전 임금의 몇 % (0~80)
   programs?: Program[]; // 사고확장으로 발명한 제도 — 부품 조합으로 실행된다
+  techs?: TechState[]; // 마을에 풀린 기술과 그에 대한 정책
+  incidents?: Incident[]; // 이 해에 일어난 딜레마의 결과 (누가 죽고, 누가 슬퍼하고, 여론이 어떻게 움직였나)
+};
+
+// 딜레마 사건의 결과 — 엔진이 그 해에 반영한다
+export type Incident = {
+  kill: number[]; // 목숨을 잃은 시민 id
+  wb: { id: number; d: number }[]; // 삶의 만족 변화 (유족·구조된 사람)
+  support: number; // 정부에 대한 마음 전체 이동 (-0.05~0.05)
 };
 
 // --- 부품 엔진 — 발명한 제도를 엔진이 아는 부품의 조합으로 실행한다 ---------------
@@ -72,7 +81,7 @@ export const EFFECT_CAP: Record<EffectKey, number> = {
 };
 
 // 숫자 레버의 키 (발명 제도 목록 programs는 제외)
-export type LeverKey = Exclude<keyof Levers, "programs">;
+export type LeverKey = Exclude<keyof Levers, "programs" | "techs" | "incidents">;
 
 export type LeverMeta = {
   key: LeverKey;
@@ -161,6 +170,7 @@ const shockPower = (shocks: Shock[], kind: ShockKind, y: number) =>
   shocks.filter((s) => s.kind === kind && s.year === y).reduce((a, s) => a + s.power, 0);
 
 export type ValueKey = "wealth" | "equality" | "freedom" | "security";
+import { effectiveTech, type TechState } from "./tech";
 export const VALUE_LABEL: Record<ValueKey, string> = {
   wealth: "부",
   equality: "평등",
@@ -214,6 +224,8 @@ export type Citizen = {
   reemployedYears: number[];
   trappedYears: number[]; // 근로소득이 최저생활 보장선에 갇혀 일할 동기를 잃은 해
   programs: { year: number; id: string }[]; // 참여한 발명 제도
+  techAdopted: Record<string, number>; // 기술 id → 쓰기 시작한 해
+  diedYear: number | null; // 딜레마 사건으로 목숨을 잃은 해
 };
 
 export type YearStat = {
@@ -229,6 +241,8 @@ export type YearStat = {
   population: number;
   unemployment: number; // 실업률 0~1
   aiDisplaced: number; // 그해 AI 자동화로 일자리를 잃은 사람 수
+  surveillance: number; // 감시 지수 0~1 (기술 보급률 × 데이터 집중)
+  techRates: Record<string, number>; // 기술별 보급률
   shortage: number; // 물자 부족 정도 0~1 (배급을 생산이 못 따라갈 때)
   retired: number; // 은퇴한 사람 비율
   fiscalBalance: number; // 재정수지 / 총생산 (음수면 적자)
@@ -372,6 +386,7 @@ type Person = {
   unempYears: number; // 연속 실업 연수
   lostWage: number; // 실직 직전 임금 (실업급여 기준)
   retired: boolean;
+  techs: Record<string, boolean>; // 쓰기 시작한 기술
 };
 
 type WorldOut = {
@@ -388,6 +403,9 @@ type WorldOut = {
   retiredAt: (number | null)[]; // 은퇴한 해 — 그 뒤로는 은퇴 직후의 삶이 비교 기준
   joined: { year: number; id: string }[][];
   programStats: { year: number; id: string; n: number }[];
+  techAdopted: Record<string, number>[]; // person → 기술 id → 쓰기 시작한 해
+  diedAt: (number | null)[]; // 딜레마로 목숨을 잃은 해
+  supportShift: number[]; // [year] 딜레마가 움직인 여론
   essentialRatio: number;
 };
 
@@ -435,6 +453,10 @@ function runWorld(
   const retiredAt: (number | null)[] = ps.map(() => null);
   const joined: { year: number; id: string }[][] = ps.map(() => []);
   const programStats: { year: number; id: string; n: number }[] = [];
+  const techAdopted: Record<string, number>[] = ps.map(() => ({}));
+  const diedAt: (number | null)[] = ps.map(() => null);
+  const supportShift: number[] = [];
+  const techRate = new Map<string, number>(); // 지난해 보급률
   let emigrants = 0;
   let essentialR = essentialRatio ?? 0;
   let ref = refWb;
@@ -487,6 +509,46 @@ function runWorld(
     const sortedPre = alive.map((i) => ps[i].base).sort((a, b) => a - b);
     const median = sortedPre[Math.floor(sortedPre.length / 2)] || 1;
 
+    // 딜레마의 결과: 목숨을 잃은 사람
+    const incs = lv.incidents ?? [];
+    for (const inc of incs) {
+      for (const id of inc.kill) {
+        const p = ps[id];
+        if (p && !p.gone) {
+          p.gone = true;
+          diedAt[id] = y;
+        }
+      }
+    }
+    supportShift.push(incs.reduce((a, inc) => a + inc.support, 0));
+
+    // 기술 보급: 가치관이 맞고, 값이 감당되고, 남들이 많이 쓸수록 쓰기 시작한다
+    const techs = (lv.techs ?? []).filter((t) => t.introduced <= y);
+    const tfx = techs.map((t) => effectiveTech(t));
+    techs.forEach((t, ti) => {
+      const e = tfx[ti];
+      const rate = techRate.get(t.spec.id) ?? 0;
+      for (const p of ps) {
+        if (p.gone || p.techs[t.spec.id]) continue;
+        const i = ps.indexOf(p);
+        const v = p.values;
+        const ws = v.wealth + v.equality + v.freedom + v.security || 1;
+        const util =
+          ((t.spec.appeal.wealth ?? 0) * v.wealth +
+            (t.spec.appeal.equality ?? 0) * v.equality +
+            (t.spec.appeal.freedom ?? 0) * v.freedom +
+            (t.spec.appeal.security ?? 0) * v.security) /
+          ws;
+        const burden = (e.price / Math.max(200, p.base)) * 0.8;
+        const pAdopt = clamp((util * 0.35 + e.pressure * rate * 0.6 - burden) * e.appealMul, 0, 0.7);
+        if (luck(i, y, 50 + ti) < pAdopt) {
+          p.techs[t.spec.id] = true;
+          techAdopted[i][t.spec.id] = y;
+        }
+      }
+    });
+    const adopts = (p: Person, ti: number) => Boolean(p.techs[techs[ti].spec.id]);
+
     // 금융 위기: 자산이 많은 사람일수록 크게 잃는다
     if (finance > 0) for (const i of alive) ps[i].base *= 1 - 0.12 * finance * ps[i].capitalShare;
 
@@ -530,6 +592,15 @@ function runWorld(
     // 2) 자동화 생산은 자본 비중만큼 나눠 가진다
     const capW = alive.map((i) => ps[i].base * ps[i].capitalShare);
     const capTotal = capW.reduce((s, x) => s + x, 0) || 1;
+    // 기술이 올린 생산성 중 데이터를 쥔 쪽이 가져가는 몫 — 자본 소유자에게 돌아간다
+    let techPool = 0;
+    for (const i of alive) {
+      const p = ps[i];
+      if (!p.employed) continue;
+      techs.forEach((_, ti) => {
+        if (adopts(p, ti)) techPool += p.base * (1 - p.capitalShare) * 0.85 * tfx[ti].productivity * 0.5 * tfx[ti].dataPower;
+      });
+    }
 
     let revenue = 0;
     let startups = 0;
@@ -560,7 +631,7 @@ function runWorld(
         unempN++;
         unemployed[i].push(y);
       }
-      const aiRent = automated * (capW[k] / capTotal);
+      const aiRent = automated * (capW[k] / capTotal) + techPool * (capW[k] / capTotal);
       const aiTaxPaid = aiRent * (lv.aiTax / 100);
       revenue += aiTaxPaid;
 
@@ -597,7 +668,12 @@ function runWorld(
         }
       }
 
-      const wage = p.base * (1 - p.capitalShare) * effort;
+      // 기술을 쓰면 더 많이 번다 — 데이터를 쥔 쪽이 가져가는 몫만큼 덜
+      const techBoost = techs.reduce(
+        (a, _, ti) => a + (adopts(p, ti) ? tfx[ti].productivity * (1 - 0.5 * tfx[ti].dataPower) : 0),
+        0,
+      );
+      const wage = p.base * (1 - p.capitalShare) * effort * (1 + techBoost);
       const capital = p.base * p.capitalShare;
       const g = wage + capital;
       totalGross += g + aiRent;
@@ -640,7 +716,16 @@ function runWorld(
         d = floor;
       }
       disp[i] = d + delivered + pfx(i, "income"); // 배급·제도 지원도 생활에 보탬이 된다
+      // 기술 사용료
+      techs.forEach((_, ti) => {
+        if (adopts(ps[i], ti)) disp[i] -= tfx[ti].price;
+      });
     }
+    const techCost = techs.reduce(
+      (a, _, ti) =>
+        a + tfx[ti].subsidyPer * alive.filter((i) => adopts(ps[i], ti)).length + totalGross * tfx[ti].enforcement,
+      0,
+    );
     // 발명한 제도의 비용: 참여자 1인당 비용 + 나눠준 돈
     const programCost = progs.reduce((a, pr, k) => a + progCount[k] * (pr.costPer + fx(pr, "income")), 0);
     const transfers =
@@ -650,7 +735,8 @@ function runWorld(
       topUps +
       totalGross * (lv.reskill / 100) +
       rationV * alive.length +
-      programCost;
+      programCost +
+      techCost;
     const serviceFunds = revenue - transfers;
     if (essentialRatio === null && y === 1) {
       essentialR = clamp(serviceFunds / Math.max(1, totalGross), 0.02, 0.4);
@@ -663,6 +749,14 @@ function runWorld(
     const g = gini(dispAlive);
     const sortedDisp = [...dispAlive].sort((a, b) => a - b);
     const medDisp = sortedDisp[Math.floor(sortedDisp.length / 2)] || 1;
+
+    // 기술의 보급률과 감시 — 데이터가 소수에게 모일수록 자유가 줄어든다
+    const rates = techs.map((_, ti) => alive.filter((i) => adopts(ps[i], ti)).length / aliveN);
+    const surveillance = clamp(
+      rates.reduce((a, r2, ti) => a + r2 * tfx[ti].dataPower, 0),
+      0,
+      1,
+    );
 
     // 4) 웰빙: 각자 가치관 가중 평균 (0~1)
     const wbRow: number[] = new Array(n).fill(NaN);
@@ -679,7 +773,7 @@ function runWorld(
       const equality = clamp(1 - g * 1.4, 0, 1);
       // 자유: 번 돈을 내 뜻대로 쓸 수 있는 정도 + 시장·이동·소유의 자유
       const freedom = clamp(
-        1 - effTax[i] * 1.6 - 0.5 * Math.max(0, 0.7 - mkt) - 0.4 * Math.max(0, exitB - 0.5) - 0.3 * own,
+        1 - effTax[i] * 1.6 - 0.5 * Math.max(0, 0.7 - mkt) - 0.4 * Math.max(0, exitB - 0.5) - 0.3 * own - 0.3 * surveillance,
         0,
         1,
       );
@@ -700,6 +794,12 @@ function runWorld(
       if (!p.employed && !p.retired) wb -= 0.08;
       wb -= 0.1 * shortage; // 줄 서기, 빈 진열대
       wb += pfx(i, "belonging") + pfx(i, "meaning"); // 함께하고, 의미 있는 일을 한다는 느낌
+      techs.forEach((_, ti) => {
+        if (adopts(p, ti)) wb += tfx[ti].userJoy;
+        else wb -= tfx[ti].externality * rates[ti]; // 안 쓰는 사람: 동의 없이 기록되고, 뒤처진다
+        wb -= tfx[ti].trustHit * rates[ti];
+      });
+      for (const inc of incs) for (const w of inc.wb) if (w.id === i) wb += w.d;
       wbRow[i] = clamp(wb, 0, 1);
     }
 
@@ -747,6 +847,8 @@ function runWorld(
       population: alive.length,
       unemployment: unempN / aliveN,
       aiDisplaced: aiDisplacedN,
+      surveillance,
+      techRates: Object.fromEntries(techs.map((t, ti) => [t.spec.id, rates[ti]])),
       shortage,
       retired: retiredN / aliveN,
       fiscalBalance,
@@ -756,8 +858,9 @@ function runWorld(
     wellbeing.push(wbRow);
     joinedNow.forEach((ks, i) => ks.forEach((k) => joined[i].push({ year: y, id: progs[k].id })));
     progs.forEach((pr, k) => programStats.push({ year: y, id: pr.id, n: progCount[k] }));
+    techs.forEach((t, ti) => techRate.set(t.spec.id, rates[ti]));
   }
-  return { stats, disposable, wellbeing, gone, founded, evaded, unemployed, aiDisplaced, reemployed, trapped, retiredAt, joined, programStats, essentialRatio: essentialR };
+  return { stats, disposable, wellbeing, gone, founded, evaded, unemployed, aiDisplaced, reemployed, trapped, retiredAt, joined, programStats, techAdopted, diedAt, supportShift, essentialRatio: essentialR };
 }
 
 // 정부 평가 — 평행세계("다른 제도였다면")를 모른다. 시민이 실제로 아는 것만 쓴다:
@@ -799,6 +902,11 @@ function judge(
     let alive = 0;
     for (let i = 0; i < n; i++) {
       const goneY = w.gone[i];
+      const died = w.diedAt[i];
+      if (died !== null && died <= y) {
+        stance[i].push("neutral"); // 세상을 떠난 사람은 여론에 없다
+        continue;
+      }
       if (goneY !== null && goneY < y) {
         stance[i].push("oppose");
         continue;
@@ -811,7 +919,7 @@ function judge(
       const me = 0.35 * (wb - refI) + 0.15 * recent;
       const pe = sum.get(clsOf[i]);
       const peers = pe ? 0.2 * (pe.s / Math.max(1, pe.k)) : 0;
-      const raw = me + peers + nation + lean[i] + honeymoon;
+      const raw = me + peers + nation + lean[i] + honeymoon + (w.supportShift[y - 1] ?? 0);
       // 지지율은 한 해 사건으로 뒤집히지 않는다 — 올해 인상 절반, 지난 평가 절반
       const a = Number.isFinite(mood[i]) ? 0.5 * mood[i] + 0.5 * raw : raw;
       mood[i] = a;
@@ -869,6 +977,7 @@ export function simulateSociety(
         unempYears: 0,
         lostWage: 0,
         retired: false,
+        techs: {},
       });
       names.push(
         SURNAMES[Math.floor(rand() * SURNAMES.length)] + GIVEN[Math.floor(rand() * GIVEN.length)],
@@ -911,6 +1020,8 @@ export function simulateSociety(
     reemployedYears: pol.reemployed[i],
     trappedYears: pol.trapped[i],
     programs: pol.joined[i],
+    techAdopted: pol.techAdopted[i],
+    diedYear: pol.diedAt[i],
   }));
 
   // 지지/반대 — judge()가 시민이 볼 수 있는 것만으로 정한다

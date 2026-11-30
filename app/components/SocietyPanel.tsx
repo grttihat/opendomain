@@ -21,6 +21,9 @@ import PrimitiveGame from "./PrimitiveGame";
 import { splitSummary } from "@/lib/sim/societyGame";
 import type { IncomingIdea } from "@/lib/sim/societyCrisis";
 import { SCENARIOS } from "@/lib/sim/societyPresets";
+import { deleteVillage, listVillages, newVillageId, saveVillage, type VillageSave } from "@/lib/villageStore";
+import { describeSociety } from "@/lib/sim/societyGame";
+import type { VillageProgress } from "./SocietyGame";
 import { Bar, Section } from "./MarketRoom";
 
 // 가상 사회 — 제도·사상 아이디어를 정책 레버로 옮기고, 같은 시민들이
@@ -60,11 +63,33 @@ export default function SocietyPanel({
   const [customOpen, setCustomOpen] = useState(false);
   const [primitive, setPrimitive] = useState(false); // 🌱 처음부터 모드
   const jump = SCENARIOS.find((sc) => sc.id === "korea2027");
+  // 내 마을 — 시작할 때마다 새 마을이 생기고, 계속 저장된다
+  const [villages, setVillages] = useState<VillageSave[]>(() => (typeof window === "undefined" ? [] : listVillages()));
+  const [village, setVillage] = useState<{ id: string; name: string; createdAt: number; initial: VillageSave | null } | null>(null);
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const startScenario = (next: SocietySpec) => {
     setSpec(next);
     setOverrides({});
     setFollowId(null);
     setMode("game");
+    const n = listVillages().length + 1;
+    setVillage({ id: newVillageId(), name: `${next.policyName} 마을 ${n}`, createdAt: Date.now(), initial: null });
+  };
+  const continueVillage = (v: VillageSave) => {
+    setSpec(v.spec);
+    setOverrides({});
+    setFollowId(v.followId);
+    setMode("game");
+    setVillage({ id: v.id, name: v.name, createdAt: v.createdAt, initial: v });
+  };
+  const persist = (prog: VillageProgress) => {
+    if (!village || !spec) return;
+    saveVillage({ ...prog, id: village.id, name: village.name, createdAt: village.createdAt, updatedAt: Date.now(), spec });
+  };
+  const backToStart = () => {
+    setSpec(null);
+    setVillage(null);
+    setVillages(listVillages());
   };
   const [ai, setAi] = useState<AiSpeed>("normal");
   const [showAllLevers, setShowAllLevers] = useState(false);
@@ -124,7 +149,41 @@ export default function SocietyPanel({
           {!spec && (
             <>
               <div className="px-1 pt-1">
-                <p className="text-[20px] font-medium text-text-primary">어디서 시작할까요?</p>
+                {villages.length > 0 && (
+                  <div className="mb-3 flex flex-col gap-2">
+                    <p className="text-[20px] font-medium text-text-primary">🏘️ 내 마을</p>
+                    {villages.map((v) => (
+                      <div key={v.id} className="flex items-center gap-2 rounded-[20px] bg-white/[0.08] p-3">
+                        <button type="button" onClick={() => continueVillage(v)} className="flex flex-1 flex-col gap-0.5 text-left">
+                          <span className="text-[15px] text-text-primary">{v.societyName.trim() || v.name}</span>
+                          <span className="text-[12px] text-text-secondary">
+                            {v.schedule.length}년차 · {describeSociety(v.lv).label}
+                            {(v.lv.techs ?? []).length > 0 && ` · ${(v.lv.techs ?? []).map((t) => t.spec.emoji).join("")}`}
+                            {v.verdicts.length > 0 && ` · 판례 ${v.verdicts.length}`}
+                          </span>
+                          <span className="text-[11px] text-text-muted">{new Date(v.updatedAt).toLocaleString()} 저장</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (confirmDel === v.id) {
+                              deleteVillage(v.id);
+                              setVillages(listVillages());
+                              setConfirmDel(null);
+                            } else setConfirmDel(v.id);
+                          }}
+                          className={`shrink-0 rounded-full px-3 py-1.5 text-[12px] ${confirmDel === v.id ? "bg-red-500/70 text-white" : "bg-white/[0.06] text-text-muted"}`}
+                        >
+                          {confirmDel === v.id ? "정말 삭제" : "삭제"}
+                        </button>
+                        <button type="button" onClick={() => continueVillage(v)} className="shrink-0 rounded-full bg-white px-3 py-1.5 text-[12px] font-medium text-black">
+                          이어하기
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <p className="text-[20px] font-medium text-text-primary">{villages.length > 0 ? "새 마을 만들기" : "어디서 시작할까요?"}</p>
                 <p className="text-[13px] text-text-secondary">
                   어떤 사회로 갈지는 당신이 발명하는 제도가 정해요.
                 </p>
@@ -202,7 +261,7 @@ export default function SocietyPanel({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setSpec(null)}
+                onClick={backToStart}
                 className="shrink-0 rounded-full bg-white/[0.06] px-3 py-2 text-[12px] text-text-secondary hover:bg-white/[0.14]"
               >
                 ← 처음 화면
@@ -230,11 +289,13 @@ export default function SocietyPanel({
           )}
 
           {spec && mode === "game" && <SocietyGame
-              key={JSON.stringify(spec)}
+              key={village?.id ?? JSON.stringify(spec)}
+              initial={village?.initial ?? null}
+              onSave={persist}
               spec={spec}
               onPick={pick}
               followId={followId}
-              onExit={() => setSpec(null)}
+              onExit={backToStart}
               onSandbox={() => setMode("sandbox")}
               onClose={onCloseRoom}
               onInvent={onInvent}

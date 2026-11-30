@@ -101,7 +101,7 @@ export default function SocietyVillage({
         treasury: Math.max(0, Math.min(1, (P.fiscalBalance + 0.08) / 0.12)),
         closed: P.fiscalBalance < -0.06,
         festival: P.support >= 0.6,
-        notice: P.shortage >= 0.3 ? "물자 부족 · 배급 줄" : undefined,
+        notice: P.surveillance >= 0.5 ? "감시 사회" : P.shortage >= 0.3 ? "물자 부족 · 배급 줄" : undefined,
       };
     },
     [result],
@@ -133,7 +133,12 @@ export default function SocietyVillage({
         { emoji: "📦", level: lvl(levers.ration, 1, 40, 90) },
         { emoji: "🤖", level: hasAi ? lvl(P!.aiShare, 0.01, 0.15, 0.3) : 0 },
         // 발명한 제도는 새 건물로 선다
-        ...(levers.programs ?? []).slice(0, 7).map((pr) => ({ emoji: pr.emoji, level: 2 })),
+        ...(levers.programs ?? []).slice(0, 4).map((pr) => ({ emoji: pr.emoji, level: 2 })),
+        // 풀린 기술 — 많이 퍼질수록 크게
+        ...(levers.techs ?? []).slice(0, 3).map((t) => ({
+          emoji: t.spec.emoji,
+          level: lvl(P?.techRates[t.spec.id] ?? 0.01, 0.01, 0.3, 0.7),
+        })),
       ],
       flows,
       wall: levers.exitBarrier / 100,
@@ -147,23 +152,27 @@ export default function SocietyVillage({
     () => new Map((levers?.programs ?? []).map((pr) => [pr.id, pr.emoji])),
     [levers],
   );
+  const techEmoji = useMemo(() => new Map((levers?.techs ?? []).map((t) => [t.spec.id, t.spec.emoji])), [levers]);
 
   const statusAt = useCallback(
     (id: number, y: number): VillageStatus => {
       const c = result.citizens[id];
       if (!c) return { icon: null };
       const st = stanceAt(c, y);
-      if (st === "gone") return { icon: null, gone: true };
+      if (st === "gone" || (c.diedYear !== null && c.diedYear <= y)) return { icon: null, gone: true };
       const faded = c.unemployedYears.includes(y); // 일자리를 잃은 사람은 흐릿하게
       if (id === meId) return { icon: "★", iconColor: "#ffd84b", faded };
       // 발명한 제도에 참여한 사람은 그 제도의 아이콘을 머리 위에
       const joined = c.programs.find((pj) => pj.year === y);
       if (joined) return { icon: progEmoji.get(joined.id) ?? "🧪", faded };
+      // 기술을 쓰는 사람은 그 기술의 아이콘을
+      const used = Object.entries(c.techAdopted).find(([, yr]) => yr <= y);
+      if (used) return { icon: techEmoji.get(used[0]) ?? "🔮", faded };
       if (st === "support") return { icon: "+", iconColor: SUPPORT, faded };
       if (st === "oppose") return { icon: "−", iconColor: OPPOSE, faded };
       return { icon: null, faded };
     },
-    [result, meId, progEmoji],
+    [result, meId, progEmoji, techEmoji],
   );
   const visitsAt = useCallback(
     (id: number, y: number) => Boolean(result.citizens[id]?.protestYears.includes(y)),

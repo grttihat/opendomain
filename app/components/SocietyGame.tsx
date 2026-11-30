@@ -19,8 +19,9 @@ import {
   type SocietySpec,
 } from "@/lib/sim/society";
 import {
-  ELECTION_YEARS,
   GAME_YEARS,
+  extendShocks,
+  isElection,
   VALUE_LENSES,
   checkDefeat,
   describeSociety,
@@ -46,6 +47,9 @@ import {
   type InventedCardData,
 } from "@/lib/sim/societyCrisis";
 import SocietyVillage from "./SocietyVillage";
+import { NO_TECH_POLICY, TECH_FX_LABEL, TECH_PRESETS, type TechPolicy, type TechSpec } from "@/lib/sim/tech";
+import { PRINCIPLE_DESC, justiceProfile, makeDilemma, type Verdict } from "@/lib/sim/dilemma";
+import type { ChronicleEntry, VillageSave } from "@/lib/villageStore";
 
 // 통치 게임 — 마을이 화면 전체다. 정보와 선택은 그 위에 얹힌다:
 //   위: HUD(목표 게이지·연도·선거·다가오는 충격)
@@ -96,7 +100,8 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
     </div>
   );
 }
-type SheetKind = "decide" | "crisis" | "report" | "zone" | "detail" | "menu" | "civic" | null;
+type SheetKind = "decide" | "crisis" | "report" | "zone" | "detail" | "menu" | "civic" | "tech" | "dilemma" | "chronicle" | null;
+export type VillageProgress = Omit<VillageSave, "id" | "name" | "createdAt" | "updatedAt" | "spec">;
 type ViewMode = "base" | "money" | "jobs" | "mood";
 
 // 카드마다 그림 하나 — 읽지 않아도 무엇인지 알 수 있게
@@ -135,6 +140,8 @@ export default function SocietyGame({
   onInvent,
   incoming = null,
   onIncomingDone,
+  initial = null,
+  onSave,
 }: {
   spec: SocietySpec;
   onPick: (c: Citizen, years: number) => void;
@@ -145,14 +152,22 @@ export default function SocietyGame({
   onInvent?: (q: { crisisTitle: string; problem: string }) => void;
   incoming?: IncomingIdea | null;
   onIncomingDone?: () => void;
+  initial?: VillageSave | null; // 저장된 마을에서 이어하기
+  onSave?: (v: VillageProgress) => void;
 }) {
   const { apiHeaders } = useIdea();
-  const [phase, setPhase] = useState<"value" | "play" | "end">("value");
-  const [lens, setLens] = useState<ValueLens>("rawls");
-  const [ai, setAi] = useState<AiSpeed>("normal");
-  const [schedule, setSchedule] = useState<Levers[]>([]);
-  const [lv, setLv] = useState<Levers>(spec.baseline);
-  const [log, setLog] = useState<{ year: number; title: string; from: Levers; to: Levers }[]>([]);
+  const [phase, setPhase] = useState<"value" | "play" | "end">(initial ? "play" : "value");
+  const [lens, setLens] = useState<ValueLens>(initial?.lens ?? "rawls");
+  const [ai, setAi] = useState<AiSpeed>(initial?.ai ?? "normal");
+  const [schedule, setSchedule] = useState<Levers[]>(initial?.schedule ?? []);
+  const [lv, setLv] = useState<Levers>(initial?.lv ?? spec.baseline);
+  const [log, setLog] = useState<{ year: number; title: string; from: Levers; to: Levers }[]>(initial?.log ?? []);
+  const [chronicle, setChronicle] = useState<ChronicleEntry[]>(initial?.chronicle ?? []);
+  const [techLibrary, setTechLibrary] = useState<TechSpec[]>(initial?.techLibrary ?? []);
+  const [verdicts, setVerdicts] = useState<Verdict[]>(initial?.verdicts ?? []);
+  const [dilemmaDone, setDilemmaDone] = useState(false);
+  const [techDraft, setTechDraft] = useState("");
+  const [techLoading, setTechLoading] = useState(false);
   const [responded, setResponded] = useState(false);
   const [defeat, setDefeat] = useState<Defeat>(null);
   const [sheet, setSheet] = useState<SheetKind>(null);
@@ -161,14 +176,22 @@ export default function SocietyGame({
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [pendingEnd, setPendingEnd] = useState(false);
   const toastId = useRef(0);
-  const [deck, setDeck] = useState<InventedCardData[]>([]);
+  const [deck, setDeck] = useState<InventedCardData[]>(initial?.deck ?? []);
   const [translating, setTranslating] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("base");
-  const [societyName, setSocietyName] = useState(""); // 플레이어가 붙인 우리 사회의 이름
+  const [societyName, setSocietyName] = useState(initial?.societyName ?? ""); // 플레이어가 붙인 우리 사회의 이름
   const [previewCard, setPreviewCard] = useState<{ card: Card; source: "crisis" | "yearEnd" } | null>(null);
 
   const pushToast = (icon: string, text: string) =>
     setToasts((t) => [...t, { id: ++toastId.current, icon, text }]);
+  const chron = (y: number, icon: string, text: string) => setChronicle((c) => [...c, { year: y, icon, text }]);
+
+  // 마을은 쌓인다 — 바뀔 때마다 저장
+  useEffect(() => {
+    if (phase === "value" || !onSave) return;
+    onSave({ lens, ai, schedule, lv, log, deck, societyName, followId, chronicle, techLibrary, verdicts });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lens, ai, schedule, lv, log, deck, societyName, followId, chronicle, techLibrary, verdicts, phase]);
 
   // 토스트는 하나씩 2.4초
   useEffect(() => {
@@ -210,15 +233,17 @@ export default function SocietyGame({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming]);
 
+  // 마을은 10년 뒤에도 이어진다 — 앞으로 올 바깥의 일을 늘려 둔다
+  const specX = useMemo(() => extendShocks(spec, schedule.length + 12), [spec, schedule.length]);
   const projection = useMemo(
-    () => simulateSociety(spec, { ai, schedule: [spec.baseline], years: GAME_YEARS }),
-    [spec, ai],
+    () => simulateSociety(specX, { ai, schedule: [spec.baseline], years: GAME_YEARS }),
+    [specX, spec, ai],
   );
-  const opening = useMemo(() => simulateSociety(spec, { ai, schedule: [spec.baseline], years: 1 }), [spec, ai]);
+  const opening = useMemo(() => simulateSociety(specX, { ai, schedule: [spec.baseline], years: 1 }), [specX, spec, ai]);
   const ctx = useMemo(() => makeCtx(spec, projection, lens), [spec, projection, lens]);
   const result = useMemo(
-    () => (schedule.length > 0 ? simulateSociety(spec, { ai, schedule, years: schedule.length }) : null),
-    [spec, ai, schedule],
+    () => (schedule.length > 0 ? simulateSociety(specX, { ai, schedule, years: schedule.length }) : null),
+    [specX, ai, schedule],
   );
   const lastLv = schedule[schedule.length - 1] ?? spec.baseline;
   const goals = useMemo(() => (result ? evalGoals(result, ctx, lastLv) : null), [result, ctx, lastLv]);
@@ -229,17 +254,23 @@ export default function SocietyGame({
   const needCrisis = Boolean(crisis) && !responded;
   const meId = followId;
   const hasAi = spec.shocks.some((s) => s.kind === "ai");
-  const shock = upcomingShock(spec, year);
-  const nextShock = upcomingShock(spec, year + 1);
+  const shock = upcomingShock(specX, year);
+  const nextShock = upcomingShock(specX, year + 1);
   const election = nextElection(year);
   const P = result?.policy[played - 1];
   const B = result?.baseline[played - 1];
+  const hasLens = (lastLv.techs ?? []).some((t) => /렌즈|녹화|lens/i.test(t.spec.name + t.spec.id));
+  const dilemma = useMemo(() => (result ? makeDilemma(result, played, hasLens) : null), [result, played, hasLens]);
+  const needDilemma = Boolean(dilemma) && !dilemmaDone && !needCrisis;
 
   const begin = (l: ValueLens) => {
     setLens(l);
     setSchedule([]);
     setLv(spec.baseline);
     setLog([]);
+    setChronicle([{ year: 0, icon: "🏛️", text: `${spec.policyName}에서 취임했어요 — 좋은 사회의 기준: ${VALUE_LENSES.find((x) => x.key === l)!.title}` }]);
+    setVerdicts([]);
+    setDilemmaDone(false);
     setResponded(false);
     setDefeat(null);
     setPendingEnd(false);
@@ -253,9 +284,11 @@ export default function SocietyGame({
     const next = [...schedule, nextLv];
     const prevP = P;
     setSchedule(next);
+    setLv({ ...nextLv, incidents: [] }); // 딜레마의 결과는 그 해에 한 번만
     setResponded(false);
+    setDilemmaDone(false);
     setSheet(null);
-    const r = simulateSociety(spec, { ai, schedule: next, years: next.length });
+    const r = simulateSociety(specX, { ai, schedule: next, years: next.length });
     const d = next.length >= 3 ? checkDefeat(r) : null;
     setSeason(0);
     let k = 0;
@@ -269,7 +302,8 @@ export default function SocietyGame({
       setSeason(null);
       announce(r, next.length, prevP, next);
       if (d) setDefeat(d);
-      if (d || next.length >= GAME_YEARS) setPendingEnd(true);
+      if (d) chron(next.length, "🗳️", `${d.title} — ${d.text}`);
+      if (d || next.length % GAME_YEARS === 0) setPendingEnd(true);
     }, 650);
   };
 
@@ -282,9 +316,22 @@ export default function SocietyGame({
     const Pn = r.policy[y - 1];
     const was = describeSociety(next[next.length - 2] ?? spec.baseline).label;
     const now = describeSociety(next[next.length - 1]).label;
-    if (was !== now) pushToast("🏛️", `우리 사회가 '${now}'에 가까워졌어요`);
-    const hit = upcomingShock(spec, y);
-    if (hit) pushToast("🌊", `${shockLine(hit)}이(가) 덮쳤어요`);
+    if (was !== now) {
+      pushToast("🏛️", `우리 사회가 '${now}'에 가까워졌어요`);
+      chron(y, "🏛️", `사회가 '${now}'에 가까워졌어요`);
+    }
+    const hit = upcomingShock(specX, y);
+    if (hit) {
+      pushToast("🌊", `${shockLine(hit)}이(가) 덮쳤어요`);
+      chron(y, "🌊", shockLine(hit));
+    }
+    for (const c of detectCrises(r, spec, y).filter((c) => c.level === "erupt").slice(0, 2)) chron(y, "🔴", `${c.title} · ${c.cause}`);
+    for (const t of next.at(-1)?.techs ?? []) {
+      const rate = Pn.techRates[t.spec.id] ?? 0;
+      pushToast(t.spec.emoji, `${t.spec.name} 보급 ${pctS(rate)} · 감시 ${pctS(Pn.surveillance)}`);
+    }
+    const dead = r.citizens.filter((c) => c.diedYear === y);
+    if (dead.length > 0) pushToast("🕯️", `${dead.map((c) => c.name).join(", ")} — 지난 결정으로 세상을 떠났어요`);
     for (const c of detectCrises(r, spec, y).filter((c) => c.level !== "omen").slice(0, 4)) {
       pushToast(LEVEL_ICON[c.level], `${c.title}${c.level === "warn" ? " 경고" : ""} · ${c.cause}`);
     }
@@ -301,7 +348,10 @@ export default function SocietyGame({
     if (meId !== null && r.citizens[meId]) {
       pushToast("★", `${r.citizens[meId].name}: “${voice(r.citizens[meId], y)}”`);
     }
-    if (ELECTION_YEARS.includes(y) && y >= 3) pushToast("🗳️", `${y}년차 선거 — 반대 ${pctS(Pn.oppose)}`);
+    if (isElection(y) && y >= 3) {
+      pushToast("🗳️", `${y}년차 선거 — 반대 ${pctS(Pn.oppose)}`);
+      chron(y, "🗳️", `선거 — 지지 ${pctS(Pn.support)}, 반대 ${pctS(Pn.oppose)}`);
+    }
   };
 
   useEffect(() => {
@@ -316,6 +366,7 @@ export default function SocietyGame({
     const to = card.apply(lv);
     const title = source === "crisis" && crisis ? `${crisis.title} → ${card.title}` : card.title;
     setLog((l) => [...l, { year, title, from: lv, to }]);
+    chron(year, card.kind === "invented" ? "🧪" : "📜", title);
     setLv(to);
     if (source === "crisis") {
       setResponded(true);
@@ -328,7 +379,7 @@ export default function SocietyGame({
 
   // --- 1년 뒤 예상 ------------------------------------------------------------
   const sim1 = (l: Levers) =>
-    simulateSociety(spec, { ai, schedule: [...schedule, l], years: played + 1 }).policy[played];
+    simulateSociety(specX, { ai, schedule: [...schedule, l], years: played + 1 }).policy[played];
   const preview = (c: Card) => {
     const holdNext = sim1(lv);
     const n = sim1(c.apply(lv));
@@ -372,8 +423,9 @@ export default function SocietyGame({
       if (c.level === "erupt" && !(responded && crisis?.key === c.key)) m[c.cls] = "🔴";
       else if (c.level === "warn" && !m[c.cls]) m[c.cls] = "🟠";
     }
+    if (needDilemma && dilemma && !m[dilemma.cls]) m[dilemma.cls] = "⚖️";
     return m;
-  }, [crises, responded, crisis]);
+  }, [crises, responded, crisis, needDilemma, dilemma]);
   const centerMarker =
     needCrisis && crisis && !crisis.cls ? "🔴" : crises.some((c) => !c.cls && c.level === "warn") ? "🟠" : null;
 
@@ -550,7 +602,7 @@ export default function SocietyGame({
 
   const PB = projection.baseline;
   const fallYear = PB.findIndex(
-    (s, i) => (ELECTION_YEARS.includes(i + 1) && s.oppose > 0.5) || (i > 0 && s.oppose > 0.65 && PB[i - 1].oppose > 0.65),
+    (s, i) => (isElection(i + 1) && s.oppose > 0.5) || (i > 0 && s.oppose > 0.65 && PB[i - 1].oppose > 0.65),
   );
 
   const lensInfo = VALUE_LENSES.find((l) => l.key === lens)!;
@@ -559,7 +611,7 @@ export default function SocietyGame({
   const previewTints = useMemo(() => {
     if (!previewCard) return null;
     const run = (l: Levers) =>
-      simulateSociety(spec, { ai, schedule: [...schedule, l], years: played + 1 });
+      simulateSociety(specX, { ai, schedule: [...schedule, l], years: played + 1 });
     const a = run(previewCard.card.apply(lv));
     const b = run(lv);
     const out: Record<string, string> = {};
@@ -638,6 +690,10 @@ export default function SocietyGame({
             setSheet("crisis");
             return;
           }
+          if (needDilemma && dilemma?.cls === cls) {
+            setSheet("dilemma");
+            return;
+          }
           setZoneCls(cls);
           setSheet("zone");
         }}
@@ -662,8 +718,15 @@ export default function SocietyGame({
                 : played === 0
                   ? "취임 첫날"
                   : `${played}년차 겨울`}
-            <span className="text-[12px] text-white/60"> / {GAME_YEARS}년</span>
+            <span className="text-[12px] text-white/60"> · {Math.max(1, Math.ceil(Math.max(1, played) / GAME_YEARS))}장</span>
           </span>
+          {P && P.surveillance > 0.02 && (
+            <span
+              className={`rounded-full px-2 py-1 text-[11px] ${P.surveillance >= 0.5 ? "animate-pulse bg-red-500/70 text-white" : "bg-black/40 text-white/80"}`}
+            >
+              👁️ 감시 {pctS(P.surveillance)}
+            </span>
+          )}
           {phase === "play" && (
             <span className="rounded-full bg-black/40 px-2 py-1 text-[11px] text-white/80">
               {played < 2 ? "🌱 배우는 구간" : `🗳️ 선거 ${election}년차`}
@@ -791,11 +854,28 @@ export default function SocietyGame({
           >
             👁 {viewMode === "base" ? "보기" : viewMode === "money" ? "🪙 돈" : viewMode === "jobs" ? "💼 일자리" : "😊 민심"}
           </button>
+          <button
+            type="button"
+            onClick={() => setSheet("tech")}
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-violet-400/30 text-[18px]"
+            aria-label="기술 풀기"
+          >
+            🔮
+          </button>
           {deck.length > 0 && (
             <span className="rounded-full bg-black/50 px-2 py-1 text-[11px] text-amber-200">🧪 {deck.length}</span>
           )}
           <div className="flex-1" />
-          {needCrisis && crisis ? (
+          {needDilemma && dilemma ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setSheet("dilemma")}
+              className="animate-pulse rounded-full bg-indigo-500/90 px-5 py-3 text-[14px] font-medium text-white disabled:opacity-50"
+            >
+              ⚖️ {dilemma.title}
+            </button>
+          ) : needCrisis && crisis ? (
             <button
               type="button"
               disabled={busy}
@@ -846,7 +926,7 @@ export default function SocietyGame({
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/45 p-4">
           <div className="sg-pop flex w-full max-w-[460px] flex-col gap-2 rounded-[28px] bg-[#141414]/95 p-5 text-center">
             <span className="text-[12px] text-text-muted">
-              {defeat ? `${result.years}년차, 게임 오버` : `${GAME_YEARS}년 임기 종료`} · {lensInfo.title}
+              {defeat ? `${result.years}년차, 정권을 잃었어요` : `${Math.round(result.years / GAME_YEARS)}장을 돌아보며 · ${result.years}년차`} · {lensInfo.title}
             </span>
             <span className="text-[24px] font-medium text-text-primary">{(defeat ?? endingTitle(goals)).title}</span>
             <span className="text-[13px] text-text-secondary">{(defeat ?? endingTitle(goals)).text}</span>
@@ -889,15 +969,18 @@ export default function SocietyGame({
               onClick={() => setSheet("detail")}
               className="text-[12px] text-text-muted underline-offset-2 hover:underline"
             >
-              내 결정과 ★주민의 10년 보기
+              내 결정과 ★주민의 삶 보기
             </button>
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setPhase("value")}
+                onClick={() => {
+                  setDefeat(null);
+                  setPhase("play");
+                }}
                 className="flex-1 rounded-full bg-white py-3 text-[14px] font-medium text-black"
               >
-                다시 도전
+                {defeat ? "같은 마을에서 다시 신임 얻기" : "다음 장으로"}
               </button>
               {onExit && (
                 <button
@@ -909,6 +992,13 @@ export default function SocietyGame({
                 </button>
               )}
             </div>
+            <button
+              type="button"
+              onClick={() => setPhase("value")}
+              className="text-[11px] text-text-muted hover:underline"
+            >
+              이 마을을 처음부터 다시
+            </button>
           </div>
         </div>
       )}
@@ -950,21 +1040,34 @@ export default function SocietyGame({
           <p className="text-[13px] text-text-secondary">
             🏛️ 지금 우리 사회는 <span className="text-text-primary">{describeSociety(lv).label}</span>에 가까워요.
           </p>
+          {verdicts.length > 0 &&
+            (() => {
+              const jp = justiceProfile(verdicts);
+              return (
+                <p className="text-[13px] text-text-secondary">
+                  ⚖️ 이 마을의 정의관: 주로 <span className="text-text-primary">'{jp.top}'</span>
+                  <span className="text-[11px] text-text-muted"> — {jp.top ? PRINCIPLE_DESC[jp.top] : ""} · 판례 {verdicts.length}건</span>
+                </p>
+              );
+            })()}
+          <button type="button" onClick={() => setSheet("chronicle")} className="self-start text-[12px] text-amber-200 hover:underline">
+            📜 마을 연대기 보기 ({chronicle.length})
+          </button>
           <p className="text-[12px] text-text-muted">다가오는 일</p>
           <ul className="flex flex-col gap-1 text-[12px] text-text-secondary">
-            {spec.shocks
+            {specX.shocks
               .filter((s) => s.year >= year)
               .map((s, i) => (
                 <li key={i}>
                   <span className="text-text-muted">{s.year}년차</span> <span className="text-red-300">{shockLine(s)}</span>
                 </li>
               ))}
-            {[...ELECTION_YEARS, GAME_YEARS]
+            {[nextElection(year), nextElection(year) + 4]
               .filter((e) => e >= year)
               .map((e) => (
                 <li key={`e${e}`}>
                   <span className="text-text-muted">{e}년차</span> 🗳️{" "}
-                  {e === GAME_YEARS ? "임기 마지막 해 — 지지 50% 이상이면 재선" : "선거 — 반대가 과반이면 정권을 잃어요"}
+                  선거 — 반대가 과반이면 정권을 잃어요
                 </li>
               ))}
           </ul>
@@ -1156,6 +1259,192 @@ export default function SocietyGame({
               </div>
             ));
           })()}
+        </Sheet>
+      )}
+
+      {sheet === "tech" && (
+        <Sheet onClose={closeSheet} title="🔮 기술을 마을에 풀어 보기">
+          <p className="text-[11px] text-text-muted">
+            모두가 위험하다 해도 누군가는 만들어요. 퍼지면 무슨 일이 생기고, 무엇으로 막을 수 있는지 시험해 보세요.
+          </p>
+          {(lv.techs ?? []).map((t) => {
+            const rate = P?.techRates[t.spec.id] ?? 0;
+            const POL: { k: keyof TechPolicy; icon: string; label: string }[] = [
+              { k: "ban", icon: "🚫", label: "금지" },
+              { k: "indicator", icon: "🔴", label: "작동 표시 의무" },
+              { k: "freeZone", icon: "🕳️", label: "기술 없는 구역" },
+              { k: "dataOwnership", icon: "🔐", label: "데이터는 개인 소유" },
+              { k: "subsidy", icon: "💸", label: "보급 지원" },
+            ];
+            return (
+              <div key={t.spec.id} className="flex flex-col gap-1.5 rounded-2xl bg-violet-400/[0.08] p-3">
+                <span className="text-[14px] text-text-primary">
+                  {t.spec.emoji} {t.spec.name} <span className="text-[11px] text-text-muted">· {t.introduced}년차에 풀림</span>
+                </span>
+                <span className="text-[12px] text-text-secondary">
+                  보급 {pctS(rate)} · 감시 {pctS(P?.surveillance ?? 0)} · 쓰지 않는 사람의 피해 {pctS(t.spec.externality * rate * 10)}
+                </span>
+                <span className="flex flex-wrap gap-1">
+                  {POL.map((po) => (
+                    <button
+                      key={po.k}
+                      type="button"
+                      onClick={() => {
+                        const on = !t.policy[po.k];
+                        setLv((l) => ({
+                          ...l,
+                          techs: (l.techs ?? []).map((x) => (x.spec.id === t.spec.id ? { ...x, policy: { ...x.policy, [po.k]: on } } : x)),
+                        }));
+                        chron(year, po.icon, `${t.spec.name}: ${po.label} ${on ? "시행" : "해제"}`);
+                        pushToast(po.icon, `${t.spec.name}: ${po.label} ${on ? "시행" : "해제"} — 내년부터 적용`);
+                      }}
+                      className={`rounded-full px-2.5 py-1 text-[12px] ${t.policy[po.k] ? "bg-violet-300/30 text-violet-100" : "bg-white/[0.06] text-text-secondary"}`}
+                    >
+                      {po.icon} {po.label}
+                    </button>
+                  ))}
+                </span>
+                {t.spec.hypothesis.length > 0 && (
+                  <span className="text-[11px] text-amber-200/80">
+                    ⚠ 가정: {t.spec.hypothesis.map((h) => TECH_FX_LABEL[h] ?? h).join(", ")}
+                  </span>
+                )}
+                {onInvent && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      invent(
+                        `${t.spec.name} 대응`,
+                        `${t.spec.name}: ${t.spec.desc} 보급 ${pctS(rate)}, 감시 ${pctS(P?.surveillance ?? 0)}. 금지하지 않고도 쓰지 않는 사람의 피해와 권력 집중을 막을 방법은?`,
+                      )
+                    }
+                    className="self-start rounded-full bg-amber-300/15 px-3 py-1 text-[12px] text-amber-200"
+                  >
+                    💡 이 기술에 대한 새 규범 발명하기
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          <p className="text-[12px] text-text-muted">풀 수 있는 기술</p>
+          {[...TECH_PRESETS, ...techLibrary.filter((t) => !TECH_PRESETS.some((p2) => p2.id === t.id))]
+            .filter((t) => !(lv.techs ?? []).some((x) => x.spec.id === t.id))
+            .map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setLv((l) => ({ ...l, techs: [...(l.techs ?? []), { spec: t, introduced: year, policy: NO_TECH_POLICY }] }));
+                  setTechLibrary((lib) => (lib.some((x) => x.id === t.id) ? lib : [...lib, t]));
+                  chron(year, t.emoji, `${t.name}을(를) 마을에 풀었어요`);
+                  pushToast(t.emoji, `${t.name}을(를) 풀었어요 — ${year}년차부터 퍼지기 시작해요`);
+                  setSheet(null);
+                }}
+                className="flex gap-3 rounded-2xl bg-white/[0.06] px-3 py-3 text-left hover:bg-white/[0.12]"
+              >
+                <span className="text-[26px]">{t.emoji}</span>
+                <span className="flex flex-col gap-0.5">
+                  <span className="text-[14px] text-text-primary">{t.name}</span>
+                  <span className="text-[11px] text-text-muted">{t.desc}</span>
+                </span>
+              </button>
+            ))}
+          <div className="flex flex-col gap-2 rounded-2xl bg-white/[0.04] p-3">
+            <textarea
+              value={techDraft}
+              onChange={(e) => setTechDraft(e.target.value)}
+              rows={2}
+              placeholder="직접 쓰기 — 예: 생각만으로 메시지를 보내는 뇌 이식 칩"
+              className="w-full resize-none rounded-xl bg-black/60 px-3 py-2 text-[13px] text-text-primary placeholder:text-text-muted focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={!techDraft.trim() || techLoading}
+              onClick={async () => {
+                setTechLoading(true);
+                try {
+                  const res = await fetch(apiPath("/api/tech-spec"), {
+                    method: "POST",
+                    headers: apiHeaders(),
+                    body: JSON.stringify({ idea: techDraft }),
+                  });
+                  const data = (await res.json()) as { tech?: TechSpec; error?: string };
+                  if (!res.ok || !data.tech) throw new Error(data.error ?? `요청 실패 (${res.status})`);
+                  setTechLibrary((lib) => [...lib, data.tech!]);
+                  setTechDraft("");
+                  pushToast(data.tech.emoji, `「${data.tech.name}」을(를) 만들었어요 — 위 목록에서 풀 수 있어요`);
+                } catch (e) {
+                  pushToast("⚠️", `기술 만들기 실패: ${e instanceof Error ? e.message : String(e)}`);
+                } finally {
+                  setTechLoading(false);
+                }
+              }}
+              className="rounded-full bg-violet-300/25 py-2 text-[13px] text-violet-100 disabled:opacity-40"
+            >
+              {techLoading ? "기술 만드는 중…" : "이 기술 만들기"}
+            </button>
+          </div>
+        </Sheet>
+      )}
+
+      {sheet === "dilemma" && dilemma && needDilemma && (
+        <Sheet onClose={closeSheet} title={`⚖️ ${dilemma.title}`}>
+          <p className="text-[13px] leading-relaxed text-text-secondary">{dilemma.story}</p>
+          {(() => {
+            const prev = verdicts.filter((v) => v.kind === dilemma.kind).at(-1);
+            return prev ? (
+              <p className="rounded-xl bg-white/[0.05] px-3 py-2 text-[12px] text-text-muted">
+                📚 판례: {prev.year}년차 같은 일에서 &ldquo;{prev.choice}&rdquo;를 골랐어요 ({prev.principle})
+              </p>
+            ) : null;
+          })()}
+          {onInvent && (
+            <button
+              type="button"
+              onClick={() =>
+                invent(
+                  `딜레마: ${dilemma.title}`,
+                  `[딜레마] ${dilemma.story} 선택지: ${dilemma.options.map((o) => o.label).join(" / ")}. 공리주의, 칸트의 의무론, 돌봄 윤리, 롤스의 정의론, 자유주의로 보면 각각 무엇이 옳은가? 이 선택지들 밖의 길은 없을까?`,
+                )
+              }
+              className="rounded-2xl border border-dashed border-amber-300/40 px-4 py-3 text-left text-[13px] text-amber-200"
+            >
+              💭 철학 렌즈로 먼저 생각해보기 — 사고확장기
+              <span className="block text-[11px] text-text-muted">공리주의·칸트·돌봄 윤리·롤스·자유주의로 같은 사건을 다르게 봐요.</span>
+            </button>
+          )}
+          {dilemma.options.map((o) => (
+            <button
+              key={o.key}
+              type="button"
+              onClick={() => {
+                setLv((l) => ({ ...l, incidents: [...(l.incidents ?? []), o.incident] }));
+                const v: Verdict = { year: played, kind: dilemma.kind, title: dilemma.title, choice: o.label, principle: o.principle, outcome: o.outcome };
+                setVerdicts((vs) => [...vs, v]);
+                chron(played, "⚖️", `${dilemma.title}: ${o.label}`);
+                pushToast("⚖️", o.outcome);
+                pushToast("📚", `판례가 됐어요 — '${o.principle}': ${PRINCIPLE_DESC[o.principle]}`);
+                setDilemmaDone(true);
+                setSheet(null);
+              }}
+              className="rounded-2xl bg-white/[0.06] px-4 py-3 text-left text-[13px] text-text-primary hover:bg-white/[0.12]"
+            >
+              {o.label}
+            </button>
+          ))}
+          <p className="text-[11px] text-text-muted">고르면 결과가 마을에 남고, 다음 해 사람들의 삶과 여론에 반영돼요.</p>
+        </Sheet>
+      )}
+
+      {sheet === "chronicle" && (
+        <Sheet onClose={closeSheet} title="📜 마을 연대기">
+          {chronicle.length === 0 && <p className="text-[12px] text-text-muted">아직 기록이 없어요.</p>}
+          {[...chronicle].reverse().map((c, i) => (
+            <p key={i} className="text-[12px] text-text-secondary">
+              <span className="text-text-muted">{c.year}년차 </span>
+              {c.icon} {c.text}
+            </p>
+          ))}
         </Sheet>
       )}
 

@@ -137,14 +137,16 @@ export type Defeat = { title: string; text: string } | null;
 
 // 선거는 4·8년차 (10년차는 "재선" 목표로 판정). 선거 사이엔 극단적인 반대가
 // 2년 이어질 때만 정권이 무너진다 — 지지율이 바닥이어도 선거 전에 회복할 시간이 있다.
+// 마을은 계속 이어진다 — 선거는 4년마다, 10년마다 한 장(章)을 돌아본다
 export const ELECTION_YEARS = [4, 8];
-export const nextElection = (y: number) => ELECTION_YEARS.find((e) => e >= y) ?? GAME_YEARS;
+export const isElection = (y: number) => y > 0 && y % 4 === 0;
+export const nextElection = (y: number) => Math.ceil(Math.max(1, y) / 4) * 4;
 
 export function checkDefeat(r: SocietyResult): Defeat {
   const y = r.years;
   const P = r.policy[y - 1];
   const prev = r.policy[y - 2];
-  if (ELECTION_YEARS.includes(y) && P.oppose > 0.5) {
+  if (isElection(y) && P.oppose > 0.5) {
     return { title: "선거 패배", text: `${y}년차 선거에서 반대 ${pct(P.oppose)}. 시민들이 다른 길을 골랐습니다.` };
   }
   if (prev && P.oppose > 0.65 && prev.oppose > 0.65) {
@@ -311,4 +313,28 @@ export function describeSociety(lv: Levers): { types: SocietyType[]; label: stri
     return { types: [], label: "아직 이름 없는 사회", novel: true };
   }
   return { types: ranked, label: ranked.map((t) => t.name).join(" + "), novel: false };
+}
+
+// 10년 뒤에도 바깥의 일은 계속 온다 — 마을마다 같은 순서로(결정론적)
+const LATER: Record<Shock["kind"], string[][]> = {
+  ai: [["AI 의료 상담", "간호·상담"], ["AI 교사 보조", "교육"], ["돌봄 로봇", "돌봄"], ["AI 법률 서비스", "법률·행정"]],
+  finance: [["부동산 거품 붕괴", "집을 가진 사람"], ["수출 급감", "제조업"], ["금리 충격", "빚진 가계"]],
+  aging: [["고령화 심화", "연금·의료"], ["돌볼 사람 부족", "가족"]],
+  supply: [["에너지 위기", "공장·난방"], ["공급망 마비", "생필품"]],
+};
+export function extendShocks(spec: SocietySpec, upTo: number): SocietySpec {
+  const last = spec.shocks.reduce((m, s) => Math.max(m, s.year), 0);
+  if (upTo <= last) return spec;
+  const kinds = Array.from(new Set(spec.shocks.map((s) => s.kind)));
+  const pool: Shock["kind"][] = kinds.length ? kinds : ["finance", "ai"];
+  const extra: Shock[] = [];
+  let k = 0;
+  for (let y = Math.max(11, last + 2); y <= upTo; y += 3) {
+    const kind = pool[k % pool.length];
+    const list = LATER[kind];
+    const [name, target] = list[Math.floor(k / pool.length) % list.length];
+    extra.push({ year: y, kind, name, target, power: (1 + ((y * 7) % 3)) as 1 | 2 | 3 });
+    k++;
+  }
+  return { ...spec, shocks: [...spec.shocks, ...extra] };
 }
