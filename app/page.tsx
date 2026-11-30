@@ -452,6 +452,7 @@ function PageInner() {
                 ? `${combinedIdeas[0].title} — ${combinedIdeas[0].summary}`
                 : selectedPrinciple?.text ?? decomposition?.topicText ?? pendingTopic ?? ""
           }
+          recentIdeas={combinedIdeas.slice(0, 5).map((c) => `${c.title} — ${c.summary}`)}
           onClose={() => setProofOpen(false)}
           onInvent={startInvent}
           incoming={incoming?.origin === "proof" ? incoming : null}

@@ -34,10 +34,69 @@ import Village2D, { type CenterMood, type CivicView, type VillageStatus, type Zo
 
 const ENERGY = 3;
 const SPEED_MS = { 1: 2500, 4: 600, 16: 140 } as const;
-const STORE = "opendomain.proof.v1";
+const STORE = "opendomain.proof.v2"; // 생각마다 마을 하나씩
+const OLD_STORE = "opendomain.proof.v1";
+const HELP_SEEN = "opendomain.proof.help";
 type Fragment = { key: string; text: string; who: string };
 type DistOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-type Saved = { sourceIdea: string; base: Town; actions: Action[]; versions: Version[]; day: number; fragments: Fragment[] };
+type Saved = {
+  id: string;
+  sourceIdea: string;
+  base: Town;
+  actions: Action[];
+  versions: Version[];
+  day: number;
+  fragments: Fragment[];
+  updatedAt: number;
+};
+type Store = { current: string | null; list: Saved[] };
+
+function readStore(): Store {
+  try {
+    const raw = window.localStorage.getItem(STORE);
+    if (raw) return JSON.parse(raw) as Store;
+    const old = window.localStorage.getItem(OLD_STORE); // 예전 한 칸짜리 저장본을 옮긴다
+    if (old) {
+      const o = JSON.parse(old) as Omit<Saved, "id" | "updatedAt">;
+      const one: Saved = { ...o, id: "s0", updatedAt: Date.now() };
+      return { current: one.id, list: [one] };
+    }
+  } catch {
+    // 저장소가 막혀 있으면 빈 채로 시작
+  }
+  return { current: null, list: [] };
+}
+function writeStore(st: Store) {
+  try {
+    window.localStorage.setItem(STORE, JSON.stringify(st));
+  } catch {
+    // 저장이 막혀도 플레이는 계속
+  }
+}
+// 예전 저장본에는 없던 칸을 채운다 (맞서는 사람·소문·찾아오는 주민)
+function migrate(saved: Saved): Saved {
+  const fresh = makeTown();
+  return {
+    ...saved,
+    base: {
+      ...fresh,
+      ...saved.base,
+      opponent: saved.base.opponent ?? null,
+      anger: saved.base.anger ?? 0,
+      opposed: saved.base.opposed ?? 0,
+      rumors: saved.base.rumors ?? [],
+      links: saved.base.links ?? [],
+      requests: saved.base.requests ?? [],
+      stats: saved.base.stats ?? fresh.stats,
+      people: saved.base.people.map((pp) => ({ ...pp, doubt: pp.doubt ?? 0 })),
+    },
+  };
+}
+const MODE_LABEL = {
+  try: { badge: "발명품·서비스", how: "각자 써볼지 정해요" },
+  rule: { badge: "제도·규칙", how: "광장 모임에서 받아들여져야 시행돼요" },
+  place: { badge: "시설", how: "필요한 사람이 찾아가요" },
+} as const;
 
 const face = (p: Person) => (p.age < 13 ? "🧒" : p.age >= 65 ? "🧓" : "🧑");
 const hearts = (a: number) => "♥".repeat(Math.max(1, Math.round(a / 25))) + "♡".repeat(Math.max(0, 4 - Math.round(a / 25)));
@@ -65,14 +124,17 @@ export default function ProofVillage({
   incoming = null,
   onIncomingDone,
   onOpenLab,
+  recentIdeas = [],
 }: {
   seedIdea: string;
+  recentIdeas?: string[]; // 사고확장에서 최근 만든 생각들
   onClose: () => void;
   onInvent?: (q: { crisisTitle: string; problem: string; origin?: "proof" }) => void;
   incoming?: IncomingIdea | null;
   onIncomingDone?: () => void;
   onOpenLab?: () => void;
 }) {
+  // (recentIdeas는 위 구조 분해에서 받는다)
   const { apiHeaders } = useIdea();
   const [base, setBase] = useState<Town | null>(null);
   const [town, setTown] = useState<Town | null>(null);
@@ -86,7 +148,11 @@ export default function ProofVillage({
   const [energy, setEnergy] = useState(ENERGY);
   const [placing, setPlacing] = useState(false);
   const [talk, setTalk] = useState<{ id: number; reply: string | null } | null>(null);
-  const [sheet, setSheet] = useState<"note" | "frags" | "menu" | null>(null);
+  const [sheet, setSheet] = useState<"note" | "frags" | "menu" | "throw" | "help" | null>(null);
+  const [slotId, setSlotId] = useState<string | null>(null);
+  const [slots, setSlots] = useState<Saved[]>([]);
+  const [draft, setDraft] = useState("");
+  const [throwing, setThrowing] = useState(false);
   const [mirror, setMirror] = useState(false);
   const [toasts, setToasts] = useState<{ id: number; text: string }[]>([]);
   const [revising, setRevising] = useState(false);
@@ -101,6 +167,7 @@ export default function ProofVillage({
   // --- 시작: 저장된 마을을 이어가거나, 지금 생각으로 새 마을 --------------------------
   const startWith = useCallback((th: Thought, idea: string) => {
     const b: Town = { ...makeTown(), thought: th };
+    setSlotId(`s${Date.now().toString(36)}`);
     setBase(b);
     setTown(b);
     setActions([]);
@@ -109,58 +176,85 @@ export default function ProofVillage({
     setSourceIdea(idea);
     setEnergy(ENERGY);
     setPlacing(true);
+    setMirror(false);
+    setTalk(null);
     setStatus("ready");
+    setSheet(null);
     toast(`🖐 「${th.emoji} ${th.title}」이(가) 손에 들려 있어요 — 마을 어디에 둘지 눌러요`);
   }, []);
 
-  useEffect(() => {
-    const saved = load();
-    const idea = seedIdea.trim();
-    if (saved && (!idea || idea === saved.sourceIdea)) {
-      // 예전 저장본에는 없던 칸을 채운다 (맞서는 사람·소문·찾아오는 주민)
-      const fresh = makeTown();
-      saved.base = {
-        ...fresh,
-        ...saved.base,
-        opponent: saved.base.opponent ?? null,
-        anger: saved.base.anger ?? 0,
-        opposed: saved.base.opposed ?? 0,
-        rumors: saved.base.rumors ?? [],
-        links: saved.base.links ?? [],
-        requests: saved.base.requests ?? [],
-        stats: saved.base.stats ?? fresh.stats,
-        people: saved.base.people.map((p) => ({ ...p, doubt: p.doubt ?? 0 })),
-      };
-      setBase(saved.base);
-      setActions(saved.actions);
-      setVersions(saved.versions);
-      setFragments(saved.fragments);
-      setSourceIdea(saved.sourceIdea);
-      setTown(replay(saved.base, saved.actions, saved.day, saved.versions));
-      setStatus("ready");
-      return;
-    }
-    if (!idea) {
-      setStatus("pick");
-      return;
-    }
-    // 지금 생각을 마을에서 시험할 수 있는 형태로
-    fetch(apiPath("/api/proof-thought"), { method: "POST", headers: apiHeaders(), body: JSON.stringify({ idea }) })
-      .then(async (res) => {
+  const resume = useCallback((sv: Saved) => {
+    const m = migrate(sv);
+    setSlotId(m.id);
+    setBase(m.base);
+    setActions(m.actions);
+    setVersions(m.versions);
+    setFragments(m.fragments);
+    setSourceIdea(m.sourceIdea);
+    setTown(replay(m.base, m.actions, m.day, m.versions));
+    setPlacing(m.actions.every((a) => a.kind !== "place"));
+    setMirror(false);
+    setTalk(null);
+    setStatus("ready");
+    setSheet(null);
+  }, []);
+
+  // 어떤 생각이든 던진다 — 글로 쓴 것은 번역기를 거쳐 마을의 생각이 된다
+  const throwIdea = useCallback(
+    async (idea: string) => {
+      const text = idea.trim();
+      if (!text) return;
+      const same = readStore().list.find((x) => x.sourceIdea === text);
+      if (same) return resume(same);
+      setThrowing(true);
+      setErr(null);
+      try {
+        const res = await fetch(apiPath("/api/proof-thought"), { method: "POST", headers: apiHeaders(), body: JSON.stringify({ idea: text }) });
         const data = (await res.json()) as { thought?: Thought; error?: string };
         if (!res.ok || !data.thought) throw new Error(data.error ?? `요청 실패 (${res.status})`);
-        startWith(data.thought, idea);
-      })
-      .catch((e) => {
+        setDraft("");
+        startWith(data.thought, text);
+      } catch (e) {
         setErr(e instanceof Error ? e.message : String(e));
-        setStatus("pick");
-      });
+        setStatus((st) => (st === "loading" ? "pick" : st));
+      } finally {
+        setThrowing(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [resume, startWith],
+  );
+
+  useEffect(() => {
+    const st = readStore();
+    setSlots(st.list);
+    const idea = seedIdea.trim();
+    if (!window.localStorage?.getItem(HELP_SEEN)) {
+      try {
+        window.localStorage.setItem(HELP_SEEN, "1");
+      } catch {
+        // 무시
+      }
+      setSheet("help");
+    }
+    if (idea) {
+      void throwIdea(idea);
+      return;
+    }
+    const cur = st.list.find((x) => x.id === st.current) ?? st.list[0];
+    if (cur) resume(cur);
+    else setStatus("pick");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (base && town) save({ sourceIdea, base, actions, versions, day: town.day, fragments });
-  }, [base, town, actions, versions, fragments, sourceIdea]);
+    if (!base || !town || !slotId) return;
+    const st = readStore();
+    const me: Saved = { id: slotId, sourceIdea, base, actions, versions, day: town.day, fragments, updatedAt: Date.now() };
+    const list = [me, ...st.list.filter((x) => x.id !== slotId)].slice(0, 8);
+    writeStore({ current: slotId, list });
+    setSlots(list);
+  }, [base, town, actions, versions, fragments, sourceIdea, slotId]);
 
   // --- 하루가 흐른다 ---------------------------------------------------------------
   const townRef = useRef(town);
@@ -314,6 +408,105 @@ export default function ProofVillage({
   const R = useMemo(() => (shown ? dims(shown.people) : null), [shown]);
   const RB = useMemo(() => (town && parallel ? dims(parallel.people) : null), [town, parallel]);
 
+  const throwPanel = (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-2 rounded-2xl bg-white/[0.06] p-3">
+        <label htmlFor="pv-draft" className="text-[13px] text-text-secondary">
+          어떤 생각이든 써 보세요 — 물건, 서비스, 제도, 규칙, 시설 무엇이든
+        </label>
+        <textarea
+          id="pv-draft"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          rows={2}
+          placeholder="예: 노인과 청년이 함께 사는 셰어하우스 / 동네 공구 도서관 / 주 4일제"
+          className="w-full resize-none rounded-xl bg-black/60 px-3 py-2 text-[14px] text-text-primary placeholder:text-text-muted focus:outline-none"
+        />
+        <button
+          type="button"
+          disabled={!draft.trim() || throwing}
+          onClick={() => void throwIdea(draft)}
+          className="rounded-full bg-amber-300 py-2.5 text-[14px] font-medium text-black disabled:opacity-40"
+        >
+          {throwing ? "마을로 가져가는 중…" : "💡 이 생각을 마을에 던지기"}
+        </button>
+        {err && <p className="text-[12px] text-red-300">생각을 가져오지 못했어요: {err}</p>}
+      </div>
+      {recentIdeas.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[12px] text-text-muted">사고확장에서 만든 생각</span>
+          {recentIdeas.map((r) => (
+            <button key={r} type="button" disabled={throwing} onClick={() => void throwIdea(r)} className="rounded-xl bg-white/[0.06] px-3 py-2 text-left text-[13px] text-text-primary hover:bg-white/[0.12]">
+              🧠 {r}
+            </button>
+          ))}
+        </div>
+      )}
+      {slots.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[12px] text-text-muted">지금까지 던진 생각 — 이어서 보기</span>
+          {slots.map((sv) => {
+            const t = sv.base.thought;
+            return (
+              <button
+                key={sv.id}
+                type="button"
+                onClick={() => resume(sv)}
+                className={`flex items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] ${sv.id === slotId ? "bg-amber-300/15 ring-1 ring-amber-300/40" : "bg-white/[0.06] hover:bg-white/[0.12]"}`}
+              >
+                <span className="text-[20px]">{t?.emoji}</span>
+                <span className="flex flex-1 flex-col">
+                  <span className="text-text-primary">{t?.title}</span>
+                  <span className="text-[11px] text-text-muted">
+                    {t ? MODE_LABEL[t.mode].badge : ""} · {dayLabel(sv.day)}까지
+                  </span>
+                </span>
+                {sv.id === slotId && <span className="text-[11px] text-amber-200">지금</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className="flex flex-col gap-1.5">
+        <span className="text-[12px] text-text-muted">예시로 해 보기</span>
+        <div className="grid grid-cols-2 gap-1.5">
+          {THOUGHT_PRESETS.map((pr) => (
+            <button key={pr.id} type="button" onClick={() => startWith(pr, `__preset:${pr.id}:${Date.now()}`)} className="flex flex-col rounded-xl bg-white/[0.06] px-3 py-2 text-left hover:bg-white/[0.12]">
+              <span className="text-[13px] text-text-primary">
+                {pr.emoji} {pr.title}
+              </span>
+              <span className="text-[11px] text-text-muted">{MODE_LABEL[pr.mode].badge}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
+  const helpPanel = (
+    <div className="flex flex-col gap-3 text-[13px] text-text-secondary">
+      <div className="flex flex-col gap-1.5">
+        <p className="text-text-primary">이렇게 해요</p>
+        <p>① 💡 <b className="text-text-primary">생각을 던져요</b> — 물건이든 제도든. 손에 들리면 마을의 동네나 광장을 눌러 놓아요.</p>
+        <p>② 🧑 <b className="text-text-primary">사람을 눌러요</b> — 내가(노란 옷 "나") 걸어가 말을 걸어요. 들어주고, 권하고, 부탁해요. 하루에 ⚡3번.</p>
+        <p>③ ▶ <b className="text-text-primary">시간을 흘려요</b> — 사람들이 써 보고, 소문이 돌고, 반대하는 사람이 움직여요.</p>
+        <p>④ 📓 <b className="text-text-primary">증명 노트</b>를 봐요 — 누구에게 통했고, 누가 손해 봤는지. 🪞로 "안 했다면"과 비교해요.</p>
+        <p>⑤ 🧠 <b className="text-text-primary">들은 마음으로 생각을 고쳐요</b> — 사고확장기에서 고친 생각이 v2로 다시 마을에 들어가요.</p>
+      </div>
+      <div className="flex flex-col gap-1">
+        <p className="text-text-primary">머리 위 표시</p>
+        <p>👕 (생각의 그림) — 지금 쓰고 있는 사람 · ✕ — 거절한 사람</p>
+        <p>❗ — 나를 찾아온 사람 (부탁·항의·고마움) · 😠 — 맞서는 사람</p>
+        <p>💢 — 나쁜 소문을 듣고 의심하는 사람 · ♪ 기분 좋음 · … 힘듦</p>
+        <p>빨간 점선 — 나쁜 소문이 오가는 중 · 초록 점선 — 좋은 소문</p>
+      </div>
+      <div className="flex flex-col gap-1">
+        <p className="text-text-primary">위의 막대</p>
+        <p>🍞 살림 · 🤝 이웃 관계 · 🕊️ 자유 · ❤️ 건강 — 마을 30명의 평균이에요.</p>
+      </div>
+    </div>
+  );
+
   // --- 화면 ----------------------------------------------------------------------
   if (status !== "ready" || !town || !shown) {
     return (
@@ -321,22 +514,11 @@ export default function ProofVillage({
         {status === "loading" ? (
           <p className="rounded-2xl bg-black/60 px-5 py-4 text-[14px] text-white">🔍 지금 생각을 마을로 가져가는 중…</p>
         ) : (
-          <div className="flex w-full max-w-[440px] flex-col gap-2 rounded-[28px] bg-[#141414]/95 p-5">
-            <p className="text-[18px] font-medium text-text-primary">마을에서 무엇을 증명해 볼까요?</p>
-            {err && <p className="text-[12px] text-red-300">생각을 가져오지 못했어요: {err}</p>}
-            <p className="text-[12px] text-text-muted">사고확장에서 생각을 만든 뒤 증명을 누르면 그 생각이 바로 들려 와요. 지금은 예시로 시작할 수 있어요.</p>
-            {THOUGHT_PRESETS.map((p) => (
-              <button key={p.id} type="button" onClick={() => startWith(p, `__preset:${p.id}`)} className="flex gap-3 rounded-2xl bg-white/[0.06] px-4 py-3 text-left hover:bg-white/[0.12]">
-                <span className="text-[26px]">{p.emoji}</span>
-                <span className="flex flex-col">
-                  <span className="text-[14px] text-text-primary">
-                    {p.title} <span className="text-[11px] text-text-muted">{p.mode === "rule" ? "· 제도" : p.mode === "place" ? "· 시설" : "· 발명품"}</span>
-                  </span>
-                  <span className="text-[12px] text-text-secondary">{p.summary}</span>
-                </span>
-              </button>
-            ))}
-            <button type="button" onClick={onClose} className="mt-1 text-[12px] text-text-muted">
+          <div className="flex max-h-[92%] w-full max-w-[460px] flex-col gap-3 overflow-y-auto rounded-[28px] bg-[#141414]/95 p-5">
+            <p className="text-[18px] font-medium text-text-primary">🔍 증명 마을에 어떤 생각을 던질까요?</p>
+            <p className="text-[12px] text-text-muted">30명이 사는 마을에서 그 생각이 받아들여지는지, 통하는지, 퍼지면 무슨 일이 생기는지 봐요.</p>
+            {throwPanel}
+            <button type="button" onClick={onClose} className="text-[12px] text-text-muted">
               닫기
             </button>
           </div>
@@ -346,6 +528,44 @@ export default function ProofVillage({
   }
 
   const person = talk ? town.people[talk.id] : null;
+  // 모임을 열면 어떻게 될지 — 지금 마음 그대로라면
+  const expected = (() => {
+    if (!th || th.mode !== "rule") return { yes: 0, no: 0 };
+    const ad = town.people.filter((pp) => pp.age >= 18);
+    const ops = ad.map((pp) => Math.max(-1, Math.min(1, appraise(pp, th).score + pp.opinion * 0.5)));
+    return { yes: ops.filter((o) => o > 0.05).length, no: ops.filter((o) => o < -0.05).length };
+  })();
+  // 지금 할 일 — 상황에 맞는 다음 행동 하나
+  const next: { text: string; cta?: string; run: () => void } | null = (() => {
+    if (!th) return { text: "마을에 던질 생각을 골라요", cta: "💡 던지기", run: () => setSheet("throw") };
+    const req = town.requests.find((r) => !r.done && !actions.some((a) => a.kind === "answer" && a.request === r.id));
+    if (req) {
+      const who = town.people[req.person];
+      const kind = req.kind === "favor" ? "부탁이 있대요" : req.kind === "complaint" ? "항의하러 왔어요" : "고맙대요";
+      return { text: `❗ ${who.name}(${who.job})이 찾아왔어요 — ${kind}`, cta: "대답하기", run: () => setTalk({ id: who.id, reply: null }) };
+    }
+    if (energy === 0) return { text: "오늘 기운을 다 썼어요. 시간을 흘려 내일로 가요", cta: "▶ 흘리기", run: () => setSpeed(1) };
+    const doubter = town.people.find((pp) => pp.doubt > 0.12 && !pp.using && town.rumors.some((r) => !r.good && r.holders.includes(pp.id)));
+    if (doubter) {
+      const n = town.people.filter((pp) => pp.doubt > 0.12).length;
+      return { text: `💢 나쁜 소문을 들은 사람 ${n}명 — ${doubter.name}부터 바로잡아요`, cta: "찾아가기", run: () => setTalk({ id: doubter.id, reply: null }) };
+    }
+    if (th.mode === "rule" && !town.enacted) {
+      const undecided = town.people.filter((pp) => pp.age >= 18 && Math.abs(appraise(pp, th).score + pp.opinion * 0.5) <= 0.12).sort((a, b) => b.affinity - a.affinity)[0];
+      if (expected.yes <= town.people.filter((pp) => pp.age >= 18).length / 2 && undecided)
+        return { text: `🏛️ 아직 찬성이 과반이 아니에요(예상 ${expected.yes}명). 망설이는 ${undecided.name}을 설득해 봐요`, cta: "말 걸기", run: () => setTalk({ id: undecided.id, reply: null }) };
+      return { text: "🏛️ 찬성이 충분해 보여요 — 광장 모임을 열어 보세요", run: () => undefined };
+    }
+    if (th.mode !== "rule" && town.people.filter((pp) => pp.using).length < 3) {
+      const cand = town.people
+        .filter((pp) => !pp.using && pp.age >= 13 && !pp.refusedFor)
+        .sort((a, b) => appraise(b, th).score - appraise(a, th).score)[0];
+      if (cand) return { text: `🙂 ${cand.name}(${cand.job})에게 ${th.title}을 권해 봐요 — 관심 있어 보여요`, cta: "말 걸기", run: () => setTalk({ id: cand.id, reply: null }) };
+    }
+    if (fragments.length >= 3) return { text: `🧠 들은 마음이 ${fragments.length}개 모였어요 — 생각을 고쳐 볼까요?`, cta: "보기", run: () => setSheet("frags") };
+    if (town.placed && town.day - town.placed.day < 30) return { text: "▶ 시간을 흘려 사람들의 반응을 지켜봐요", cta: "⏩ 빠르게", run: () => setSpeed(4) };
+    return { text: "📓 지금까지의 결과를 증명 노트에서 확인해요", cta: "노트", run: () => setSheet("note") };
+  })();
   const users = town.people.filter((p) => p.using).length;
 
   return (
@@ -388,43 +608,84 @@ export default function ProofVillage({
       />
 
       {/* HUD */}
-      <div className="safe-top pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col gap-1.5 bg-gradient-to-b from-black/75 to-transparent px-3 pb-6 pt-2">
+      <div className="safe-top pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col gap-1.5 bg-gradient-to-b from-black/80 via-black/50 to-transparent px-3 pb-6 pt-2">
         <div className="pointer-events-auto flex items-center gap-1.5">
-          <button type="button" onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-full bg-black/45 text-white" aria-label="닫기">
+          <button type="button" onClick={onClose} className="flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-white" aria-label="닫기">
             ←
           </button>
           <span className="flex-1 truncate text-[14px] font-medium text-white drop-shadow">
-            {mirror ? "🪞 안 했다면 · " : ""}
+            🔍 증명 마을 · {mirror ? "🪞 안 했다면 · " : ""}
             {dayLabel(shown.day)}
           </span>
-          <span className="rounded-full bg-black/45 px-2 py-1 text-[12px] text-amber-200">{"⚡".repeat(energy)}{"·".repeat(ENERGY - energy)}</span>
-          {([0, 1, 4, 16] as const).map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setSpeed(s)}
-              className={`rounded-full px-2 py-1 text-[12px] ${speed === s ? "bg-white text-black" : "bg-black/45 text-white"}`}
-            >
-              {s === 0 ? "⏸" : s === 1 ? "▶" : s === 4 ? "⏩" : "⏩⏩"}
-            </button>
-          ))}
-          <button type="button" onClick={() => advance(30)} disabled={busy} className="rounded-full bg-black/45 px-2 py-1 text-[12px] text-white disabled:opacity-40">
-            ⏭달
+          <button type="button" onClick={() => setSheet("help")} className="flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-[15px] text-white" aria-label="도움말">
+            ?
           </button>
         </div>
+
+        {th && (
+          <div className="pointer-events-auto flex items-center gap-2 rounded-2xl bg-black/55 px-3 py-2">
+            <span className="text-[26px] leading-none">{th.emoji}</span>
+            <span className="flex flex-1 flex-col">
+              <span className="text-[14px] text-white">
+                {th.title} <span className="text-[11px] text-white/60">v{th.version}</span>{" "}
+                <span className="rounded-full bg-white/15 px-1.5 py-0.5 text-[10px] text-white/85">{MODE_LABEL[th.mode].badge}</span>
+              </span>
+              <span className="text-[11px] text-amber-100/90">
+                {!town.placed
+                  ? "손에 들고 있어요 — 놓을 곳을 눌러요"
+                  : th.mode === "rule"
+                    ? town.enacted
+                      ? "✅ 시행 중이에요"
+                      : `아직 시행 전 — ${MODE_LABEL.rule.how}`
+                    : `👥 ${users}명이 쓰고 있어요 · ${MODE_LABEL[th.mode].how}`}
+              </span>
+            </span>
+            <button type="button" onClick={() => setSheet("throw")} className="shrink-0 rounded-full bg-amber-300 px-3 py-1.5 text-[12px] font-medium text-black">
+              💡 다른 생각
+            </button>
+          </div>
+        )}
+
+        <div className="pointer-events-auto flex items-center gap-1">
+          <span className="mr-0.5 text-[11px] text-white/70">시간</span>
+          {(
+            [
+              [0, "⏸ 멈춤"],
+              [1, "▶ 보통"],
+              [4, "⏩ 빠르게"],
+            ] as const
+          ).map(([sp, label]) => (
+            <button
+              key={sp}
+              type="button"
+              onClick={() => setSpeed(sp)}
+              className={`rounded-full px-2.5 py-1 text-[11px] ${speed === sp ? "bg-white text-black" : "bg-black/45 text-white"}`}
+            >
+              {label}
+            </button>
+          ))}
+          <button type="button" onClick={() => advance(30)} disabled={busy} className="rounded-full bg-black/45 px-2.5 py-1 text-[11px] text-white disabled:opacity-40">
+            ⏭ 한 달 건너뛰기
+          </button>
+          <span className="ml-auto rounded-full bg-black/45 px-2 py-1 text-[11px] text-amber-200" title="하루에 할 수 있는 일">
+            오늘 {"⚡".repeat(energy)}
+            {"·".repeat(ENERGY - energy)}
+          </span>
+        </div>
+
         {R && (
           <div className="grid grid-cols-4 gap-1.5">
             {(
               [
                 ["living", "🍞", "살림"],
-                ["trust", "🤝", "관계"],
+                ["trust", "🤝", "이웃 관계"],
                 ["freedom", "🕊️", "자유"],
                 ["health", "❤️", "건강"],
               ] as const
             ).map(([k, icon, label]) => (
               <div key={k} className="flex flex-col gap-0.5 rounded-lg bg-black/45 px-2 py-1">
-                <span className="text-[10px] text-white/85">
-                  {icon} {label} {Math.round(R[k])}
+                <span className="truncate text-[10px] text-white/85">
+                  {icon} {label} <b className="text-white">{Math.round(R[k])}</b>
                 </span>
                 <div className="h-1 overflow-hidden rounded-full bg-white/15">
                   <div className="h-full bg-emerald-400 transition-all duration-700" style={{ width: `${R[k]}%` }} />
@@ -433,25 +694,19 @@ export default function ProofVillage({
             ))}
           </div>
         )}
-        {th && (
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1">
-            <span className="rounded-full bg-amber-300/25 px-2.5 py-1 text-[12px] text-amber-50">
-              {th.emoji} {th.title} v{th.version} ·{" "}
-              {!town.placed ? "손에 들고 있어요" : th.mode === "rule" ? (town.enacted ? "시행 중" : "받아들여지기 전") : `쓰는 사람 ${users}명`}
-            </span>
-            {town.opponent !== null && town.anger > 0.15 && (
-              <span className="rounded-full bg-red-500/40 px-2.5 py-1 text-[12px] text-white">
-                😠 {town.people[town.opponent].name} 반대 중 {"▮".repeat(Math.ceil(town.anger * 4))}
-              </span>
-            )}
-            {town.requests.filter((r) => !r.done).length > 0 && (
-              <span className="animate-pulse rounded-full bg-amber-400/60 px-2.5 py-1 text-[12px] text-black">
-                ❗ 찾아온 사람 {town.requests.filter((r) => !r.done).length}
-              </span>
-            )}
-            {revising && <span className="pv-in rounded-full bg-amber-500/60 px-2 py-1 text-[11px] text-white">✨ 생각 고치는 중…</span>}
-          </div>
-        )}
+
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1">
+          {town.opponent !== null && town.anger > 0.15 && (
+            <button
+              type="button"
+              onClick={() => setTalk({ id: town.opponent!, reply: null })}
+              className="rounded-full bg-red-500/45 px-2.5 py-1 text-[11px] text-white"
+            >
+              😠 {town.people[town.opponent].name}({town.people[town.opponent].job})이 반대 중 {"▮".repeat(Math.ceil(town.anger * 4))}
+            </button>
+          )}
+          {revising && <span className="pv-in rounded-full bg-amber-500/60 px-2 py-1 text-[11px] text-white">✨ 생각 고치는 중…</span>}
+        </div>
         {toasts[0] && (
           <div key={toasts[0].id} className="pv-in mx-auto mt-1 max-w-[92%] rounded-2xl bg-black/75 px-3 py-2 text-[12px] text-white">
             {toasts[0].text}
@@ -459,32 +714,50 @@ export default function ProofVillage({
         )}
       </div>
 
-      {/* 아래 버튼 */}
+      {/* 아래: 지금 할 일 + 버튼 */}
       {!talk && !sheet && (
-        <div className="safe-bottom absolute inset-x-0 bottom-0 z-20 flex flex-col gap-2 bg-gradient-to-t from-black/75 to-transparent px-3 pb-3 pt-8">
+        <div className="safe-bottom absolute inset-x-0 bottom-0 z-20 flex flex-col gap-2 bg-gradient-to-t from-black/85 via-black/55 to-transparent px-3 pb-3 pt-10">
           {placing ? (
-            <div className="flex items-center gap-2">
-              <p className="flex-1 text-center text-[13px] text-white">
-                🖐 {th?.emoji} {th?.title} — {th?.mode === "rule" ? "가운데 광장을 눌러 놓아요" : "동네나 광장을 눌러 놓아요"}
+            <div className="flex items-center gap-2 rounded-2xl bg-amber-300/20 px-3 py-2.5 ring-1 ring-amber-300/50">
+              <p className="flex-1 text-[13px] text-white">
+                🖐 {th?.emoji} {th?.title}을(를) 놓을 곳을 눌러요 — {th?.mode === "rule" ? "가운데 광장" : "빛나는 동네나 가운데 광장"}
               </p>
               {town.placed && (
-                <button type="button" onClick={() => setPlacing(false)} className="rounded-full bg-white/15 px-3 py-2 text-[12px] text-white">
+                <button type="button" onClick={() => setPlacing(false)} className="rounded-full bg-white/15 px-3 py-1.5 text-[12px] text-white">
                   취소
                 </button>
               )}
             </div>
           ) : (
             <>
-              {!mirror && <p className="text-center text-[11px] text-white/70">땅을 누르면 걷고, 사람을 누르면 다가가 말을 걸어요</p>}
-              <div className="flex gap-2">
-                <button type="button" onClick={() => setSheet("frags")} className="flex-1 rounded-full bg-black/55 py-2.5 text-[13px] text-white">
-                  🧠 들은 마음 {fragments.length}
+              {next && !mirror && (
+                <button
+                  type="button"
+                  onClick={next.run}
+                  className="pv-in flex items-center gap-2 rounded-2xl bg-amber-300/20 px-3 py-2.5 text-left ring-1 ring-amber-300/50"
+                >
+                  <span className="text-[11px] text-amber-200">지금 할 일</span>
+                  <span className="flex-1 text-[13px] text-white">{next.text}</span>
+                  {next.cta && <span className="shrink-0 rounded-full bg-amber-300 px-2.5 py-1 text-[11px] font-medium text-black">{next.cta}</span>}
                 </button>
-                <button type="button" onClick={() => setMirror((m) => !m)} className={`flex-1 rounded-full py-2.5 text-[13px] ${mirror ? "bg-indigo-300 text-black" : "bg-black/55 text-white"}`}>
-                  🪞 {mirror ? "지금 마을로" : "안 했다면"}
+              )}
+              {mirror && (
+                <p className="rounded-2xl bg-indigo-400/25 px-3 py-2 text-center text-[12px] text-white">
+                  🪞 지금 보는 건 이 생각이 <b>없었다면</b>의 마을이에요. 막대와 사람들을 지금 마을과 비교해 보세요.
+                </p>
+              )}
+              <div className="grid grid-cols-3 gap-2">
+                <button type="button" onClick={() => setSheet("frags")} className="flex flex-col items-center rounded-2xl bg-black/60 py-2 text-white">
+                  <span className="text-[13px]">🧠 들은 마음 {fragments.length}</span>
+                  <span className="text-[10px] text-white/55">생각 고칠 재료</span>
                 </button>
-                <button type="button" onClick={() => setSheet("note")} className="flex-1 rounded-full bg-white py-2.5 text-[13px] font-medium text-black">
-                  📓 증명 노트
+                <button type="button" onClick={() => setMirror((m) => !m)} className={`flex flex-col items-center rounded-2xl py-2 ${mirror ? "bg-indigo-300 text-black" : "bg-black/60 text-white"}`}>
+                  <span className="text-[13px]">🪞 {mirror ? "지금 마을로" : "안 했다면"}</span>
+                  <span className={`text-[10px] ${mirror ? "text-black/60" : "text-white/55"}`}>비교해 보기</span>
+                </button>
+                <button type="button" onClick={() => setSheet("note")} className="flex flex-col items-center rounded-2xl bg-white py-2 text-black">
+                  <span className="text-[13px] font-medium">📓 증명 노트</span>
+                  <span className="text-[10px] text-black/55">결과 정리</span>
                 </button>
               </div>
               {th?.mode === "rule" && town.placed && !town.enacted && !mirror && (
@@ -498,7 +771,7 @@ export default function ProofVillage({
                   }}
                   className="rounded-full bg-amber-300 py-2.5 text-[13px] font-medium text-black"
                 >
-                  🏛️ 광장 모임 열기 (⚡2)
+                  🏛️ 광장 모임 열기 (⚡2) — 찬성 예상 {expected.yes} · 반대 {expected.no}
                 </button>
               )}
               <button type="button" onClick={() => setSheet("menu")} className="self-center text-[11px] text-white/60">
@@ -774,6 +1047,32 @@ export default function ProofVillage({
         </div>
       )}
 
+      {sheet === "throw" && (
+        <div className="absolute inset-0 z-30 flex items-end" onClick={() => setSheet(null)}>
+          <div className="safe-bottom pv-up max-h-[82%] w-full overflow-y-auto rounded-t-[28px] bg-[#141414]/95 p-4" onClick={(e) => e.stopPropagation()}>
+            <div className="mx-auto flex max-w-[560px] flex-col gap-2">
+              <p className="text-[15px] font-medium text-text-primary">💡 다른 생각 던지기</p>
+              <p className="text-[11px] text-text-muted">생각마다 마을이 따로 저장돼요. 언제든 돌아와 이어서 볼 수 있어요.</p>
+              {throwPanel}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {sheet === "help" && (
+        <div className="absolute inset-0 z-30 flex items-end" onClick={() => setSheet(null)}>
+          <div className="safe-bottom pv-up max-h-[82%] w-full overflow-y-auto rounded-t-[28px] bg-[#141414]/95 p-5" onClick={(e) => e.stopPropagation()}>
+            <div className="mx-auto flex max-w-[560px] flex-col gap-3">
+              <p className="text-[16px] font-medium text-text-primary">🔍 증명 마을 — 하는 법</p>
+              {helpPanel}
+              <button type="button" onClick={() => setSheet(null)} className="rounded-full bg-white py-3 text-[14px] font-medium text-black">
+                알겠어요
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {sheet === "menu" && (
         <div className="absolute inset-0 z-30 flex items-end" onClick={() => setSheet(null)}>
           <div className="safe-bottom pv-up w-full rounded-t-[28px] bg-[#141414]/95 p-4" onClick={(e) => e.stopPropagation()}>
@@ -785,13 +1084,10 @@ export default function ProofVillage({
               )}
               <button
                 type="button"
-                onClick={() => {
-                  setSheet(null);
-                  setStatus("pick");
-                }}
+                onClick={() => setSheet("throw")}
                 className="rounded-2xl bg-white/[0.06] px-4 py-3 text-left text-[14px] text-text-primary"
               >
-                🔁 다른 생각으로 새 마을
+                💡 다른 생각 던지기 · 던진 생각 이어 보기
               </button>
               {onOpenLab && (
                 <button type="button" onClick={onOpenLab} className="rounded-2xl bg-white/[0.06] px-4 py-3 text-left text-[14px] text-text-secondary">
