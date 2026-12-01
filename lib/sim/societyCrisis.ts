@@ -472,7 +472,7 @@ export function cardFromInvented(c: InventedCardData, index: number): Card {
 }
 
 // 게임 → 사고확장기로 가져가는 숙제, 그리고 돌아올 때 들고 오는 아이디어
-export type InventOrigin = "society" | "market" | "primitive" | "proof";
+export type InventOrigin = "society" | "market" | "primitive" | "proof" | "relay";
 export type InventQuest = { crisisTitle: string; problem: string; startedAt: number; origin: InventOrigin };
 export type IncomingIdea = {
   title: string;
