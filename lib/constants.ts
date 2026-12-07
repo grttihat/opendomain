@@ -118,7 +118,7 @@ export const topicAxesFor = (cat?: BigCategory): readonly string[] =>
 export const OPENAI_MODEL_DEFAULT = "gpt-4o"; // legacy, unused
 
 // Bump when prompts or axes change — invalidates all persisted/in-memory caches.
-export const PROMPT_VERSION = "v37-2026-10-24-expand-all-direction-specificity";
+export const PROMPT_VERSION = "v38-2026-12-06-haiku-5-5";
 
 export const MODEL_BY_PROVIDER = {
   gemini: {
@@ -127,8 +127,8 @@ export const MODEL_BY_PROVIDER = {
     pro: "gemini-3.6-flash",
   },
   anthropic: {
-    lite: "claude-haiku-4-5-20251001",
-    flash: "claude-haiku-4-5-20251001",
+    lite: "claude-haiku-5-5",
+    flash: "claude-haiku-5-5",
     pro: "claude-sonnet-4-6",
   },
 } as const;

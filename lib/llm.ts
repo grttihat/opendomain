@@ -155,10 +155,13 @@ async function callAnthropic(params: CallLLMParams): Promise<string> {
     ? `${systemParts.join("\n\n")}\n\n반드시 유효한 JSON 객체만 응답하라. 코드 블록·설명 없이 원시 JSON.`
     : systemParts.join("\n\n");
 
+  // Haiku 5.5 rejects non-default temperature and thinks by default;
+  // keep thinking light so cost and latency stay low.
+  const isHaiku55 = model.startsWith("claude-haiku-5-5");
   const body = {
     model,
     max_tokens: 8192,
-    temperature,
+    ...(isHaiku55 ? { output_config: { effort: "low" } } : { temperature }),
     system,
     messages: nonSystem,
   };
