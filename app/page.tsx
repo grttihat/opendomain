@@ -16,10 +16,6 @@ import LoginModal from "./components/LoginModal";
 import AuthMenu from "./components/AuthMenu";
 import DesktopMenuButton from "./components/DesktopMenuButton";
 import SessionHistoryDrawer from "./components/SessionHistoryDrawer";
-import MarketRoom from "./components/MarketRoom";
-import ProofVillage from "./components/ProofVillage";
-import RelayBoard from "./components/RelayBoard";
-import type { IncomingIdea, InventQuest } from "@/lib/sim/societyCrisis";
 import { IdeaProvider, useIdea } from "./state/IdeaContext";
 
 function PageInner() {
@@ -39,7 +35,6 @@ function PageInner() {
     showMemoList,
     startMemoDraft,
     startTopicDraft,
-    setPendingTopic,
     loginModalOpen,
     setLoginModalOpen,
     decomposition,
@@ -51,46 +46,12 @@ function PageInner() {
     chipPanelFullScreen,
     setChipPanelFullScreen,
     selectedPrinciple,
-    combinedIdeas,
     selectedAxes,
   } = useIdea();
   const isFreeTier = Boolean(userGeminiKey) && useUserKey;
   const showChipPanel = chipPanelOpen;
   const [businessInfoOpen, setBusinessInfoOpen] = useState(false);
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
-  const [marketOpen, setMarketOpen] = useState(false);
-  // 증명 = 마을. 증명 탭(또는 가상검증)을 누르면 지금 생각을 손에 든 채 바로 마을이 뜬다
-  const [proofOpen, setProofOpen] = useState(false);
-  // 릴레이 도전 — 여러 사람이 한 목표의 막힌 곳을 사고확장기로 이어 푼다
-  const [relayOpen, setRelayOpen] = useState(false);
-  // 가상사회 게임 → 사고확장기로 해법을 찾으러 나온 상태. 게임은 MarketRoom
-  // 안에 숨은 채로 멈춰 있고, 아이디어를 고르면 들고 돌아간다.
-  const [quest, setQuest] = useState<InventQuest | null>(null);
-  const [incoming, setIncoming] = useState<IncomingIdea | null>(null);
-  const questIdeas = quest ? combinedIdeas.filter((c) => c.createdAt >= quest.startedAt).slice(0, 5) : [];
-  const startInvent = (q: { crisisTitle: string; problem: string; origin?: "society" | "market" | "primitive" | "proof" | "relay" }) => {
-    setQuest({ ...q, origin: q.origin ?? "society", startedAt: Date.now() });
-    setMarketOpen(false);
-    setProofOpen(false);
-    setRelayOpen(false);
-    startTopicDraft();
-    setPendingTopic(q.problem);
-  };
-  const backToGame = (idea?: { title: string; summary: string }) => {
-    if (idea && quest) {
-      setIncoming({
-        title: idea.title,
-        summary: idea.summary,
-        crisisTitle: quest.crisisTitle,
-        problem: quest.problem,
-        origin: quest.origin,
-      });
-    }
-    if (quest?.origin === "proof") setProofOpen(true);
-    else if (quest?.origin === "relay") setRelayOpen(true);
-    else setMarketOpen(true);
-    setQuest(null);
-  };
   // Topic home mode — null by default so the BottomBar stays hidden until
   // the user explicitly picks 분해 / 확장 / 증명 from the TopBar.
   const [homeMode, setHomeMode] = useState<TopMode | null>(null);
@@ -304,14 +265,7 @@ function PageInner() {
                 <div className="shrink-0 pt-10 pb-2">
                   <TopBar
                     mode={homeMode}
-                    onModeChange={(m) => {
-                      // 증명은 마을에서 한다 — 누르면 바로 마을
-                      if (m === "verify") {
-                        setProofOpen(true);
-                        return;
-                      }
-                      setHomeMode(m);
-                    }}
+                    onModeChange={setHomeMode}
                     showModes={showTopicControllers}
                   />
                 </div>
@@ -404,100 +358,8 @@ function PageInner() {
                 </button>
               );
             })}
-            <button
-              onClick={() => setProofOpen(true)}
-              className="flex h-12 flex-1 items-center justify-center text-[14px] text-text-muted transition-colors hover:text-text-secondary"
-            >
-              <span>가상검증</span>
-            </button>
-            <button
-              onClick={() => setRelayOpen(true)}
-              className="flex h-12 flex-1 items-center justify-center text-[14px] text-amber-200 transition-colors hover:text-amber-100"
-            >
-              <span>🏃 릴레이</span>
-            </button>
           </nav>
         </>
-      {quest && !marketOpen && (
-        <div className="safe-top fixed left-1/2 top-2 z-40 flex w-[min(560px,calc(100%-24px))] -translate-x-1/2 flex-col gap-2 rounded-2xl bg-[#1d1a10]/95 p-3 shadow-lg ring-1 ring-amber-300/30">
-          <div className="flex items-center gap-2">
-            <span className="flex-1 text-[12px] text-amber-200">
-              {quest.origin === "relay" ? "🏃 릴레이 바통 쥐는 중" : quest.origin === "proof" ? "🔍 증명 마을 멈춤" : quest.origin === "market" ? "🛍️ 가상시장 멈춤" : quest.origin === "primitive" ? "🌱 마을 멈춤" : "🎮 게임 멈춤"} · 「
-              {quest.crisisTitle}」 해법 찾는 중
-              <span className="block text-[11px] text-text-muted">
-                {questIdeas.length > 0
-                  ? "조합으로 나온 아이디어를 게임에 가져갈 수 있어요."
-                  : "주제를 분해하고 칩과 조합해 아이디어를 만들어 보세요."}
-              </span>
-            </span>
-            <button
-              type="button"
-              onClick={() => backToGame()}
-              className="shrink-0 rounded-full bg-white/[0.12] px-3 py-1.5 text-[12px] text-text-primary hover:bg-white/[0.2]"
-            >
-              {quest.origin === "relay" ? "릴레이로" : "게임으로"}
-            </button>
-          </div>
-          {questIdeas.map((idea) => (
-            <button
-              key={idea.id}
-              type="button"
-              onClick={() => backToGame(idea)}
-              className="rounded-xl bg-white/[0.06] px-3 py-2 text-left text-[12px] hover:bg-white/[0.12]"
-            >
-              <span className="text-text-primary">🧪 {idea.title}</span>
-              <span className="block truncate text-text-muted">{idea.summary}</span>
-              <span className="text-amber-200">
-                {quest.origin === "relay" ? "이 아이디어로 막힌 곳 풀러 가기 →" : quest.origin === "proof" ? "이 생각으로 고쳐서 마을에서 다시 보기 →" : quest.origin === "market" ? "이 해법을 제품에 적용해보기 →" : "이 해법을 게임에 가져가기 →"}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-      {proofOpen && (
-        <ProofVillage
-          seedIdea={
-            incoming?.origin === "proof"
-              ? ""
-              : combinedIdeas[0]
-                ? `${combinedIdeas[0].title} — ${combinedIdeas[0].summary}`
-                : selectedPrinciple?.text ?? decomposition?.topicText ?? pendingTopic ?? ""
-          }
-          recentIdeas={combinedIdeas.slice(0, 5).map((c) => `${c.title} — ${c.summary}`)}
-          onClose={() => setProofOpen(false)}
-          onInvent={startInvent}
-          incoming={incoming?.origin === "proof" ? incoming : null}
-          onIncomingDone={() => setIncoming(null)}
-          onOpenLab={() => {
-            setProofOpen(false);
-            setMarketOpen(true);
-          }}
-        />
-      )}
-      {relayOpen && (
-        <RelayBoard
-          onClose={() => setRelayOpen(false)}
-          onInvent={startInvent}
-          incoming={incoming?.origin === "relay" ? incoming : null}
-          onIncomingDone={() => setIncoming(null)}
-          recentIdeas={combinedIdeas.slice(0, 5).map((c) => `${c.title} — ${c.summary}`)}
-        />
-      )}
-      <MarketRoom
-        open={marketOpen}
-        onClose={() => setMarketOpen(false)}
-        onInvent={startInvent}
-        incoming={incoming?.origin === "relay" ? null : incoming}
-        onIncomingDone={() => setIncoming(null)}
-        initialIdea={
-          combinedIdeas[0]
-            ? `${combinedIdeas[0].title} — ${combinedIdeas[0].summary}`
-            : selectedPrinciple?.text ??
-              decomposition?.topicText ??
-              pendingTopic ??
-              ""
-        }
-      />
       <AuthMenu />
       <SessionHistoryDrawer
         open={historyDrawerOpen}
