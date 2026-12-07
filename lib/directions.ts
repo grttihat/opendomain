@@ -11,6 +11,7 @@ export type ThinkingDirection = {
 };
 
 export const kBuiltinDirections: ThinkingDirection[] = [
+  { id: "design", label: "설계", axes: ["decompose"] },
   { id: "principle", label: "원리", axes: ["decompose"] },
   { id: "problems", label: "문제 분해", axes: ["decompose"] },
   { id: "interpretation", label: "해석", axes: ["decompose"] },
@@ -29,7 +30,12 @@ export const kBuiltinDirections: ThinkingDirection[] = [
   { id: "macro", label: "거시 파급", axes: ["expand"] },
 ];
 
-export const DEFAULT_DIRECTION_ID = "principle";
+// "설계" is the default: the first decompose uses the category axes and
+// sub-facets become buildable design principles. "원리" (philosophical
+// re-decomposition) stays available as an explicit pick.
+export const DEFAULT_DIRECTION_ID = "design";
+export const isDesignDirection = (id: string | undefined): boolean =>
+  id === "design";
 export const DEFAULT_EXPAND_DIRECTION_ID = "parallel";
 
 export const isExpandDirection = (id: string | undefined): boolean => {
@@ -72,6 +78,25 @@ export const directionPromptFragment = (
   customLabel?: string,
 ): string => {
   switch (id) {
+    case "design":
+      return `사고 방향: **설계 — 만들 수 있는 설계 원칙으로 분해**
+
+부모 facet을 실제로 만들거나 바꿀 수 있는 **설계 원칙** 3~5개로 쪼갠다. 문제 묘사·감상·철학적 해석이 아니라, 해결책이 갖춰야 할 조건이다.
+
+각 항목 정의:
+- **name**: 그 원칙이 다루는 부분의 짧은 이름 (6~14자). 이름만 봐도 무엇을 설계하는지 알 수 있게.
+  좋음: "다중 감각 알림", "단계별 기상 흐름", "실패 시 자동 조정"
+  나쁨: "편의성", "사용자 경험" (평가어·빈 라벨), "시간의 비대칭" (철학 개념)
+- **principle**: 1~2문장. 무엇을 어떻게 만들지 드러나게 **구체 요소·수치·기준·단계** 중 내용에 맞는 것을 담는다.
+  좋음: "알람음·진동·조명을 침대 주변에 함께 배치해 깊은 잠에서도 알아차리도록 한다."
+  좋음: "예비 알람→점진적 강화→기상 확인 순으로 이어져, 울리기만 하고 끝나지 않게 한다."
+  나쁨: "사용자 만족도를 높이는 방향으로 개선한다" (일반론)
+
+규칙:
+- 3~5개. 서로 다른 부분(구성 요소/흐름·단계/사람·관계/안전·예외/확장·비용 등에서 이 facet에 맞는 것)을 다룬다
+- 이 주제만의 구체 맥락으로. 어느 주제에나 붙는 일반론 금지
+- 문장은 짧고 압축적으로 끝낸다`;
+
     case "principle":
       return `사고 방향: **원리 — 구조적 사유로 재분해**
 

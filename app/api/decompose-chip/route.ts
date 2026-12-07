@@ -72,6 +72,7 @@ export async function POST(req: Request) {
       provider: choice.provider,
       apiKey: choice.apiKey,
       model: modelFor(choice.provider, tier),
+      fewShotKey: "decompose-chip",
       temperature: body.resultType ? 0.95 : 0.7,
       messages: [
         { role: "system", content: system },

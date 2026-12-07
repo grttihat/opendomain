@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { facetKey } from "@/lib/fewshot";
 import { callLLM, parseAxesJson, pickProvider } from "@/lib/llm";
 import {
   facetDecompositionSystemPrompt,
@@ -6,7 +7,7 @@ import {
 } from "@/lib/prompts";
 import { modelFor, type BigCategory } from "@/lib/constants";
 import type { SelectedLens } from "@/lib/lenses";
-import { DEFAULT_DIRECTION_ID, isExpandDirection } from "@/lib/directions";
+import { DEFAULT_DIRECTION_ID, isDesignDirection, isExpandDirection } from "@/lib/directions";
 
 export const runtime = "nodejs";
 
@@ -51,8 +52,11 @@ export async function POST(req: Request) {
   // its direction-shaped output rather than silently reverting to the
   // generic topic prompt, which was why chip picks on the first
   // controller sometimes looked like default output.
+  // "설계" (the default) uses the plain category-axis topic prompt, the
+  // setup that won the blind comparisons; purpose is ignored there.
+  const isDesign = isDesignDirection(body.directionId);
   const hasDirection =
-    !!body.directionId && body.directionId !== "none";
+    !!body.directionId && body.directionId !== "none" && !isDesign;
   const customized =
     hasDirection || !!body.resultType || !!body.userContext?.trim();
   const customizedDirection = hasDirection;
@@ -69,13 +73,14 @@ export async function POST(req: Request) {
     : topicDecompositionSystemPrompt(
         body.bigCategory,
         body.lens,
-        body.purposeId,
+        isDesign ? undefined : body.purposeId,
       );
 
   const lensLine = body.lens
     ? `\n렌즈: ${body.lens.discipline}${body.lens.scholar ? ` · ${body.lens.scholar}` : ""}`
     : "";
-  const purposeLine = body.purposeId ? `\n사고 목적: ${body.purposeId}` : "";
+  const purposeLine =
+    body.purposeId && !isDesign ? `\n사고 목적: ${body.purposeId}` : "";
   const directionLine = customizedDirection
     ? `\n사고 방향: ${body.directionLabel ?? body.directionId}`
     : "";
@@ -120,11 +125,18 @@ export async function POST(req: Request) {
     `[decompose-topic] provider=${choice.provider} tier=${tier} model=${resolvedModel} expanding=${expanding} direction=${body.directionId ?? "-"} temp=${temperature}`,
   );
 
+  // Examples follow the prompt actually used: the plain topic prompt, or
+  // the facet engine for the chosen direction.
+  const fewShotKey = customized
+    ? facetKey(body.directionId && body.directionId !== "none" ? body.directionId : DEFAULT_DIRECTION_ID)
+    : "topic:design";
+
   try {
     const content = await callLLM({
       provider: choice.provider,
       apiKey: choice.apiKey,
       model: resolvedModel,
+      fewShotKey,
       temperature,
       messages: [
         { role: "system", content: system },

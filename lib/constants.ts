@@ -118,7 +118,7 @@ export const topicAxesFor = (cat?: BigCategory): readonly string[] =>
 export const OPENAI_MODEL_DEFAULT = "gpt-4o"; // legacy, unused
 
 // Bump when prompts or axes change — invalidates all persisted/in-memory caches.
-export const PROMPT_VERSION = "v39-2026-12-07-back-to-haiku-4-5";
+export const PROMPT_VERSION = "v40-2026-12-07-design-default-haiku-5-5-fewshot";
 
 export const MODEL_BY_PROVIDER = {
   gemini: {
@@ -127,10 +127,10 @@ export const MODEL_BY_PROVIDER = {
     pro: "gemini-3.6-flash",
   },
   anthropic: {
-    // Blind A/B (2026-12-07): Haiku 4.5 read less generic, more natural and
-    // more concrete than Haiku 5.5 on these prompts, so it stays the default.
-    lite: "claude-haiku-4-5-20251001",
-    flash: "claude-haiku-4-5-20251001",
+    // Haiku 5.5 (about 1/8 of 4.5's cost) matched or beat 4.5 in blind tests
+    // only with 4.5-written examples in the prompt; see lib/fewshot.ts.
+    lite: "claude-haiku-5-5",
+    flash: "claude-haiku-5-5",
     pro: "claude-sonnet-4-6",
   },
 } as const;

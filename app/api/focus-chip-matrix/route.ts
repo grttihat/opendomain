@@ -133,6 +133,7 @@ export async function POST(req: Request) {
       provider: choice.provider,
       apiKey: choice.apiKey,
       model: modelFor(choice.provider, "flash"),
+      fewShotKey: "focus-chip-matrix",
       temperature: 0.6,
       messages: [
         { role: "system", content: system },

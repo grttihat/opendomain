@@ -43,6 +43,7 @@ export async function POST(req: Request) {
       provider: choice.provider,
       apiKey: choice.apiKey,
       model: modelFor(choice.provider, "lite"),
+      fewShotKey: "chip-search",
       temperature: 0.8,
       messages: [
         { role: "system", content: system },

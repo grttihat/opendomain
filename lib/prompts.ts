@@ -1,6 +1,10 @@
 import type { BigCategory } from "./constants";
 import { lensPromptFragment, type SelectedLens } from "./lenses";
-import { directionPromptFragment, isExpandDirection } from "./directions";
+import {
+  DEFAULT_DIRECTION_ID,
+  directionPromptFragment,
+  isExpandDirection,
+} from "./directions";
 
 const withLens = (base: string, lens?: SelectedLens | null): string => {
   const frag = lensPromptFragment(lens ?? null);
@@ -355,10 +359,10 @@ export const facetDecompositionSystemPrompt = (
   lens?: SelectedLens | null,
   resultType?: BigCategory | null,
 ): string => {
-  // Direction is now mandatory. Legacy "none" (or missing) → default to
-  // "principle" so old cached state doesn't fall into the base problem prompt.
+  // Direction is now mandatory. Legacy "none" (or missing) → the default
+  // direction so old cached state doesn't fall into the base problem prompt.
   const effectiveDirection =
-    !directionId || directionId === "none" ? "principle" : directionId;
+    !directionId || directionId === "none" ? DEFAULT_DIRECTION_ID : directionId;
   const directionDirective = `\n\n${directionPromptFragment(effectiveDirection, customDirectionLabel)}`;
   const lensFrag = lensPromptFragment(lens ?? null, "decompose");
   const lensDirective = lensFrag ? `\n\n${lensFrag}` : "";

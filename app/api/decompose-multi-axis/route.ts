@@ -80,6 +80,7 @@ export async function POST(req: Request) {
       provider: choice.provider,
       apiKey: choice.apiKey,
       model: modelFor(choice.provider, tier),
+      fewShotKey: "decompose-multi-axis",
       temperature,
       messages: [
         { role: "system", content: system },

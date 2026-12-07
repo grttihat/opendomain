@@ -82,7 +82,7 @@ export default function SettingsModal() {
           >
             {tier === "free"
               ? "무료 · Gemini 3.6 Flash"
-              : "유료 · Claude Haiku 4.5"}
+              : "유료 · Claude Haiku 5.5"}
           </span>
         </div>
 

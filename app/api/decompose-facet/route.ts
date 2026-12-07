@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
+import { facetKey } from "@/lib/fewshot";
 import { callLLM, parseAxesJson, pickProvider } from "@/lib/llm";
 import { facetDecompositionSystemPrompt } from "@/lib/prompts";
 import { modelFor, type BigCategory } from "@/lib/constants";
-import { isExpandDirection } from "@/lib/directions";
+import { DEFAULT_DIRECTION_ID, isExpandDirection } from "@/lib/directions";
 import type { SelectedLens } from "@/lib/lenses";
 
 export const runtime = "nodejs";
@@ -135,6 +136,10 @@ ${body.rootTopic ? `(참조: 뿌리 주제는 "${body.rootTopic}" — 하지만 
     { role: "user" as const, content: user },
   ];
 
+  const fewShotKey = facetKey(
+    body.directionId && body.directionId !== "none" ? body.directionId : DEFAULT_DIRECTION_ID,
+  );
+
   try {
     const content = await callLLM({
       provider: choice.provider,
@@ -142,6 +147,7 @@ ${body.rootTopic ? `(참조: 뿌리 주제는 "${body.rootTopic}" — 하지만 
       model: modelFor(choice.provider, tier),
       temperature,
       messages,
+      fewShotKey,
     });
     let subFacets = parseAxesJson(content);
 

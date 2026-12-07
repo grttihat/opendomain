@@ -174,6 +174,7 @@ export async function POST(req: Request) {
       provider: choice.provider,
       apiKey: choice.apiKey,
       model: modelFor(choice.provider, "flash"),
+      fewShotKey: "verify-facet",
       temperature: 0.5,
       messages: [
         { role: "system", content: system },

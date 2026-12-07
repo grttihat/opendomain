@@ -1,3 +1,5 @@
+import { fewShotAddendum, hasFewShot, type FewShotKey } from "./fewshot";
+
 export type Message = {
   role: "system" | "user" | "assistant";
   content: string;
@@ -12,6 +14,9 @@ export type CallLLMParams = {
   messages: Message[];
   temperature?: number;
   jsonMode?: boolean;
+  // Which button (and direction) this call is, so Haiku 5.5 gets matching
+  // 4.5-written examples; see lib/fewshot.ts. Ignored for Gemini.
+  fewShotKey?: FewShotKey;
 };
 
 const GEMINI_URL =
@@ -143,6 +148,7 @@ function withJsonInstruction(messages: Message[]): Message[] {
 
 async function callAnthropic(params: CallLLMParams): Promise<string> {
   const { apiKey, model, messages, temperature = 0.7, jsonMode = true } = params;
+  const fewShot = hasFewShot(params.fewShotKey) ? params.fewShotKey : null;
 
   const systemParts = messages
     .filter((m) => m.role === "system")
@@ -151,9 +157,10 @@ async function callAnthropic(params: CallLLMParams): Promise<string> {
     .filter((m) => m.role !== "system")
     .map((m) => ({ role: m.role, content: m.content }));
 
-  const system = jsonMode
+  const baseSystem = jsonMode
     ? `${systemParts.join("\n\n")}\n\n반드시 유효한 JSON 객체만 응답하라. 코드 블록·설명 없이 원시 JSON.`
     : systemParts.join("\n\n");
+  const system = fewShot ? baseSystem + fewShotAddendum(fewShot) : baseSystem;
 
   // Haiku 5.5 rejects non-default temperature and thinks by default;
   // keep thinking light so cost and latency stay low.
