@@ -17,6 +17,8 @@ type Body = {
   chipCategory?: string | null;
   chipReason?: string | null;
   lens?: SelectedLens | null;
+  directionLabel?: string | null;
+  resultType?: string | null;
 };
 
 export async function POST(req: Request) {
@@ -75,6 +77,13 @@ export async function POST(req: Request) {
   if (body.lens) {
     const scholar = body.lens.scholar ? ` · ${body.lens.scholar}` : "";
     lines.push(`\n## 적용 렌즈\n- ${body.lens.discipline}${scholar}`);
+  }
+
+  if (body.directionLabel?.trim()) {
+    lines.push(`\n## 사고 방향\n- ${body.directionLabel.trim()} — 5가지 후보 모두 이 방향의 사고로 만든다.`);
+  }
+  if (body.resultType?.trim()) {
+    lines.push(`\n## 실행 결과 형태\n- ${body.resultType.trim()} — 5가지 후보 모두 이 형태의 결과물(무엇을 만들지)로 쓴다.`);
   }
 
   lines.push(`\n## 출력\n반드시 "ideas" 배열에 5개의 짧은 후보를 담아라.`);

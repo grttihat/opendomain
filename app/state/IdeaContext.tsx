@@ -50,6 +50,9 @@ export type CombineInput = {
   topicFacet?: { axis: string; principle: string } | null;
   // 조합 전용 렌즈. 생략 시 전역 selectedLens.
   lens?: SelectedLens | null;
+  // 조합 결과를 어떤 사고 방향·실행 결과 형태로 낼지.
+  directionLabel?: string | null;
+  resultType?: BigCategory | null;
 };
 
 export type CombinedIdeaRecord = CombinedIdea & {
@@ -2617,6 +2620,8 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
             chipCategory: input.chipCategory ?? null,
             chipReason: input.chipReason ?? null,
             lens: input.lens !== undefined ? input.lens : selectedLens,
+            directionLabel: input.directionLabel ?? null,
+            resultType: input.resultType ?? null,
           }),
         });
         const data = (await res.json()) as {

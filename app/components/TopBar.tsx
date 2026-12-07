@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { principleKey, useIdea } from "../state/IdeaContext";
 
 export type TopMode = "decompose" | "expand" | "verify" | "chip" | "memo";
@@ -71,9 +71,16 @@ export default function TopBar({
   mode,
   onModeChange,
   showModes = true,
+  onRun,
+  comboRun = null,
 }: {
   mode: TopMode | null;
   onModeChange: (m: TopMode | null) => void;
+  // 축·원리 스코프에서 실행했을 때 알린다 — 상·하단 컨트롤러를 접는 데 쓴다.
+  onRun?: () => void;
+  // 조합 모드에서 칩 facet과 설정을 다 고르면 하단 컨트롤러가 넘겨주는
+  // 실행 함수. 있으면 → / Enter가 조합을 실행한다.
+  comboRun?: (() => void) | null;
   // false면 인풋바만 남기고 분해/확장/증명 탭 줄을 접는다 — facet 축/원리
   // 클릭 시 펼쳐진다.
   showModes?: boolean;
@@ -85,6 +92,7 @@ export default function TopBar({
     runDecompose,
     commitPending,
     runDecomposeFacet,
+    runDecomposeSubFacet,
     runVerifyFacet,
     setTopicMode,
     setPrincipleCustomContext,
@@ -97,6 +105,13 @@ export default function TopBar({
     selectedAxes,
     principleLens,
     principleVerifyLens,
+    principleDirection,
+    principleResultType,
+    facetDirection,
+    facetLens,
+    facetResultType,
+    topicDirectionId,
+    topicResultType,
     addMemo,
   } = useIdea();
 
@@ -147,11 +162,18 @@ export default function TopBar({
   }
 
   const [draft, setDraft] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const pillRef = useRef<HTMLDivElement>(null);
+  const shiftHeldRef = useRef(false);
+  // 글이 길어져 두 줄 이상이 되면 인풋바가 세로로 커지고, 알약 모양
+  // (rounded-full)이 그대로면 어색하므로 모서리를 줄인다.
+  const [multiline, setMultiline] = useState(false);
   const busy = status === "loading";
 
   const hasTopic = Boolean(activeTopic);
-  const canSubmit = (hasTopic || draft.trim().length > 0) && !busy;
+  const canSubmit =
+    (hasTopic || draft.trim().length > 0 || (mode === "chip" && !!comboRun)) &&
+    !busy;
 
   const addCondition = (text: string) => {
     const t = text.trim();
@@ -171,16 +193,26 @@ export default function TopBar({
     );
   };
 
-  // 키패드 이동/Enter — 주제가 있으면 입력을 조건 태그로, 없으면 주제
-  // 스테이징. form submit으로 받아야 안드로이드 한글 IME에서도 확실히 잡힌다.
-  const onFormSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!draft.trim()) return;
-    if (hasTopic) addCondition(draft);
-    else submit();
+  // Enter(키패드 "이동" 포함): 입력 중인 글이 있으면 — 주제가 있을 땐 조건
+  // 태그로, 없을 땐 주제 스테이징. 입력이 비어 있고 주제가 있으면 → 버튼과
+  // 똑같이 현재 모드를 실행한다(스테이징 직후 Enter로 바로 분해).
+  const handleEnter = () => {
+    const t = draft.trim();
+    if (t) {
+      if (hasTopic && !(mode === "chip" && comboRun)) addCondition(t);
+      else submit();
+      return;
+    }
+    if (canSubmit) submit();
   };
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    shiftHeldRef.current = e.shiftKey;
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      handleEnter();
+      return;
+    }
     if (e.key === "Backspace" && draft.length === 0) {
       const last = conditionTags[conditionTags.length - 1];
       if (hasTopic && last) removeCondition(last.pk, last.idx);
@@ -224,6 +256,13 @@ export default function TopBar({
       inputRef.current?.blur();
       return;
     }
+    // 조합: 하단에서 칩 facet·설정을 고른 상태면 조합을 실행한다.
+    if (mode === "chip" && comboRun) {
+      comboRun();
+      onRun?.();
+      inputRef.current?.blur();
+      return;
+    }
     // Principle scope: run the current mode's action against the selected
     // principle (not the root topic). Skip the home-stage flow entirely.
     if (selectedPrinciple) {
@@ -231,12 +270,22 @@ export default function TopBar({
       if (mode === "verify") {
         const lens = principleVerifyLens[principleScopePk!] ?? selectedLens;
         void runVerifyFacet(sp.axis, sp.name, sp.text, lens);
-      } else {
-        // Expand on principle isn't wired as a distinct path yet — fall
-        // through to runDecomposeFacet which uses the principle's axis
-        // + the per-axis direction/lens/result in facetDirection[...].
+      } else if (sp.name === "축 전체") {
         void runDecomposeFacet(sp.axis);
+      } else {
+        // 선택한 세부 facet 자체를 분해한다 — 결과는 그 카드 오른쪽에 붙는다.
+        // 설정이 따로 없으면 그 facet이 속한 축의 설정을 이어받는다.
+        const pk = principleScopePk!;
+        void runDecomposeSubFacet(
+          sp.axis,
+          sp.name,
+          sp.text,
+          principleDirection[pk] ?? facetDirection[sp.axis] ?? topicDirectionId,
+          principleLens[pk] ?? facetLens[sp.axis] ?? selectedLens ?? null,
+          principleResultType[pk] ?? facetResultType[sp.axis] ?? topicResultType ?? null,
+        );
       }
+      onRun?.();
       inputRef.current?.blur();
       return;
     }
@@ -244,6 +293,7 @@ export default function TopBar({
     // uses facetDirection/facetLens[axis] that BottomBar wrote into.
     if (focusedAxis) {
       void runDecomposeFacet(focusedAxis);
+      onRun?.();
       inputRef.current?.blur();
       return;
     }
@@ -273,18 +323,47 @@ export default function TopBar({
     inputRef.current?.blur();
   };
 
+  const inputValue = hasTopic ? draft : draft || topicText;
+  // 입력 높이를 글 길이에 맞춘다(최대 max-h-40, 넘치면 안에서 스크롤).
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [inputValue]);
+  // 알약 높이가 한 줄(약 52px)을 넘으면 모서리를 줄인다. 조건 태그가
+  // 여러 줄로 감길 때도 똑같이 적용된다.
+  useLayoutEffect(() => {
+    const el = pillRef.current;
+    if (!el) return;
+    const check = () => setMultiline(el.offsetHeight > 60);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   return (
     <div className="mx-auto w-full px-3 md:max-w-[560px] md:px-0">
     <div className="flex flex-col rounded-[28px] bg-white/[0.08] p-3">
-      <div className="rounded-full bg-black/70 py-2.5 pl-4 pr-2">
+      <div
+        ref={pillRef}
+        className={`bg-black/70 py-2.5 pl-4 pr-2 transition-[border-radius] duration-150 ${
+          multiline ? "rounded-[22px]" : "rounded-full"
+        }`}
+      >
         <form
-          onSubmit={onFormSubmit}
-          className="flex flex-wrap items-center gap-1.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleEnter();
+          }}
+          className="flex items-end gap-1.5"
         >
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
           <svg
             viewBox="0 0 24 24"
             fill="none"
-            className="h-5 w-5 shrink-0 text-text-secondary"
+            className="mt-1 h-5 w-5 shrink-0 self-start text-text-secondary"
           >
             <path
               d="M12 3l1.7 4.3L18 9l-4.3 1.7L12 15l-1.7-4.3L6 9l4.3-1.7L12 3z"
@@ -328,28 +407,45 @@ export default function TopBar({
             </span>
           ))}
 
-          <input
+          <textarea
             ref={inputRef}
+            rows={1}
+            enterKeyHint="go"
             value={hasTopic ? draft : draft || topicText}
             onChange={(e) => {
+              // 모바일 키패드의 Enter는 조합(한글) 중이면 keydown을 건너뛰고
+              // 줄바꿈 입력으로 들어온다 — Shift 없이 들어온 줄바꿈은 제출로 처리.
+              const ne = e.nativeEvent as InputEvent;
+              if (ne.inputType === "insertLineBreak" && !shiftHeldRef.current) {
+                handleEnter();
+                return;
+              }
               setDraft(e.target.value);
               if (!hasTopic) setTopicText(e.target.value);
             }}
             onKeyDown={onKeyDown}
+            onKeyUp={(e) => {
+              shiftHeldRef.current = e.shiftKey;
+            }}
             onFocus={() => document.body.classList.add("inputbar-focused")}
             onBlur={() => document.body.classList.remove("inputbar-focused")}
             placeholder={
-              hasTopic ? "추가 조건 입력" : "탐색하고 싶은 주제를 입력하세요"
+              mode === "chip" && comboRun
+                ? "Enter로 조합 실행"
+                : hasTopic
+                  ? "추가 조건 입력"
+                  : "탐색하고 싶은 주제를 입력하세요"
             }
-            className="min-w-[80px] flex-1 bg-transparent py-1 text-[14px] text-text-primary placeholder:text-text-muted focus:outline-none"
+            className="max-h-40 min-w-[8rem] flex-1 resize-none overflow-y-auto bg-transparent py-1 text-[14px] leading-6 text-text-primary placeholder:text-text-muted focus:outline-none"
           />
+          </div>
 
           <button
             type="button"
             onClick={submit}
             disabled={!canSubmit}
             aria-label="제출"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.08] text-text-secondary transition-colors hover:bg-white/[0.16] hover:text-text-primary disabled:opacity-30"
+            className="flex h-8 w-8 shrink-0 self-end items-center justify-center rounded-full bg-white/[0.08] text-text-secondary transition-colors hover:bg-white/[0.16] hover:text-text-primary disabled:opacity-30"
           >
             {busy ? (
               <svg

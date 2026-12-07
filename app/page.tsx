@@ -89,7 +89,17 @@ function PageInner() {
   // 하단 컨트롤러에서 방향·렌즈를 고르고 제출해야 분해가 실행된다.
   const isFreshTopicHome =
     inputMode === "topic" && !decomposition && !inTopicPage;
-  const showTopicControllers = isFreshTopicHome || hasFacetFocus;
+  // 축·원리 스코프에서 실행하면(분해·증명·조합) 첫 주제 분해 때처럼 상·하단
+  // 컨트롤러를 모두 접는다. 다른 축/원리를 고르면 다시 펼친다.
+  const [controllersCollapsed, setControllersCollapsed] = useState(false);
+  const focusKey = `${selectedPrinciple?.axis ?? ""}::${selectedPrinciple?.name ?? ""}::${Array.from(selectedAxes).join("|")}`;
+  useEffect(() => {
+    setControllersCollapsed(false);
+  }, [focusKey]);
+  const showTopicControllers =
+    isFreshTopicHome || (hasFacetFocus && !controllersCollapsed);
+  // 하단 컨트롤러가 넘겨준 조합 실행 함수(칩 facet·설정을 다 고른 상태).
+  const [comboRun, setComboRun] = useState<(() => void) | null>(null);
   const canGoBack = inputMode === "memo" && !memoListMode;
   // Bottom-sheet variant only applies to the "verify auto-opened the
   // chip panel while the user is on a 사고확장 topic" flow. A manual
@@ -267,6 +277,8 @@ function PageInner() {
                     mode={homeMode}
                     onModeChange={setHomeMode}
                     showModes={showTopicControllers}
+                    onRun={() => setControllersCollapsed(true)}
+                    comboRun={comboRun}
                   />
                 </div>
                 {decomposition && (
@@ -277,15 +289,19 @@ function PageInner() {
                 <div className="flex-1 min-h-0 overflow-auto">
                   <DecompositionTree />
                 </div>
+                {/* 펼칠 때는 상단 컨트롤러가 먼저, 하단은 조금 뒤에 열린다. */}
                 <div
                   className={`shrink-0 overflow-hidden transition-all duration-200 ease-out ${
                     showTopicControllers
-                      ? "max-h-[20rem] translate-y-0 opacity-100"
-                      : "max-h-0 translate-y-2 opacity-0 pointer-events-none"
+                      ? "max-h-[24rem] translate-y-0 opacity-100 delay-200"
+                      : "max-h-0 translate-y-2 opacity-0 pointer-events-none delay-0"
                   }`}
                 >
                   <div className="pb-1">
-                    <BottomBar mode={homeMode} />
+                    <BottomBar
+                      mode={homeMode}
+                      onComboReady={(fn) => setComboRun(() => fn)}
+                    />
                   </div>
                 </div>
               </>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { principleKey, useIdea } from "../state/IdeaContext";
 import DirectionChipRow from "./DirectionChipRow";
 import FacetLensRow from "./FacetLensRow";
@@ -16,6 +16,7 @@ import {
 import { chipSearchModeLabel, type ChipSearchMode } from "@/lib/prompts";
 import type { SelectedLens } from "@/lib/lenses";
 import type { TopMode } from "./TopBar";
+import { kBuiltinDirections } from "@/lib/directions";
 
 type Axis = "direction" | "lens" | "result";
 type ChipSubTab = "library" | "similar" | "search" | "history";
@@ -136,7 +137,15 @@ const CHIP_INACTIVE =
   "bg-black text-text-muted hover:bg-white/[0.1] hover:text-text-primary";
 const CHIP_ACTIVE = "bg-white/[0.22] text-text-primary";
 
-export default function BottomBar({ mode }: { mode: TopMode | null }) {
+export default function BottomBar({
+  mode,
+  onComboReady,
+}: {
+  mode: TopMode | null;
+  // 조합할 칩 facet과 설정이 다 정해지면 실행 함수를, 아니면 null을 넘긴다.
+  // 상단 인풋바의 → / Enter가 이 함수로 조합을 실행한다.
+  onComboReady?: (run: (() => void) | null) => void;
+}) {
   const {
     topicDirectionId,
     setTopicDirectionId,
@@ -152,6 +161,8 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
     setPrincipleDirection,
     principleLens,
     setPrincipleLens,
+    principleResultType,
+    setPrincipleResultType,
     selectedAxes,
     facetDirection,
     setFacetDirection,
@@ -185,17 +196,27 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
   const [axis, setAxis] = useState<Axis>("direction");
   const [chipSubTab, setChipSubTab] = useState<ChipSubTab>("library");
   const [chipLibCat, setChipLibCat] = useState<ChipKind | null>(null);
-  // 조합 플로우: 칩 선택 → (분해/확장 + 사고방향/렌즈/실행결과 설정) →
-  // 펼치기 → 칩 facet 선택 → 조합 실행.
+  // 조합 플로우: 칩 선택 → 칩이 자동으로 펼쳐짐(제목+내용) → 펼친 facet
+  // 하나 선택 → 사고방향/렌즈/실행결과 설정(기본값은 지금 보고 있던 축·원리의
+  // 설정) → 상단 인풋바 → / Enter로 조합 실행.
   const [picked, setPicked] = useState<{
     kind: ChipKind | null;
     text: string;
     category?: string;
   } | null>(null);
-  const [comboStage, setComboStage] = useState<"config" | "facets">("config");
-  const [comboMethod, setComboMethod] = useState<"decompose" | "expand">(
-    "decompose",
-  );
+  const [comboStage, setComboStage] = useState<"facets" | "config">("facets");
+  const [pickedFacet, setPickedFacet] = useState<{
+    axis: string;
+    principle: string;
+  } | null>(null);
+  const comboRunnerRef = useRef<(() => void) | null>(null);
+  const comboReady =
+    mode === "chip" && picked !== null && pickedFacet !== null && comboStage === "config";
+  useEffect(() => {
+    onComboReady?.(comboReady ? () => comboRunnerRef.current?.() : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [comboReady]);
+  useEffect(() => () => onComboReady?.(null), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [comboDirection, setComboDirection] = useState<string | null>(null);
   const [comboLens, setComboLens] = useState<SelectedLens | null | undefined>(
     undefined,
@@ -248,7 +269,9 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
       : null;
   const currentDirection = scopePk
     ? principleDirection[scopePk] ??
-      (isExpand ? topicExpandDirectionId : topicDirectionId)
+      (isExpand
+        ? topicExpandDirectionId
+        : facetDirection[selectedPrinciple!.axis] ?? topicDirectionId)
     : focusedAxis
       ? facetDirection[focusedAxis] ??
         (isExpand ? topicExpandDirectionId : topicDirectionId)
@@ -262,7 +285,7 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
     else setTopicDirectionId(id);
   };
   const currentLens = scopePk
-    ? principleLens[scopePk] ?? selectedLens
+    ? principleLens[scopePk] ?? facetLens[selectedPrinciple!.axis] ?? selectedLens
     : focusedAxis
       ? facetLens[focusedAxis] ?? selectedLens
       : selectedLens;
@@ -272,14 +295,20 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
     else setSelectedLens(lens);
   };
 
-  // 실행결과: 원리/축 스코프는 runDecomposeFacet이 읽는 facetResultType[axis]
-  // 에, 주제 스코프는 commitPending이 읽는 topicResultType에 바인딩.
+  // 실행결과: 원리 스코프는 그 원리의 principleResultType(없으면 축 설정을
+  // 이어받음), 축 스코프는 facetResultType[axis], 주제 스코프는 topicResultType.
   const resultAxis = selectedPrinciple?.axis ?? focusedAxis;
-  const currentResultType: BigCategory | null = resultAxis
-    ? facetResultType[resultAxis] ?? topicResultType ?? null
-    : topicResultType;
+  const currentResultType: BigCategory | null = scopePk
+    ? principleResultType[scopePk] ??
+      facetResultType[selectedPrinciple!.axis] ??
+      topicResultType ??
+      null
+    : resultAxis
+      ? facetResultType[resultAxis] ?? topicResultType ?? null
+      : topicResultType;
   const onChangeResultType = (rt: BigCategory | null) => {
-    if (resultAxis) setFacetResultType(resultAxis, rt);
+    if (scopePk) setPrincipleResultType(scopePk, rt);
+    else if (resultAxis) setFacetResultType(resultAxis, rt);
     else setTopicResultType(rt);
   };
 
@@ -289,21 +318,24 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
     category?: string,
   ) => {
     setPicked({ kind, text, category });
-    setComboStage("config");
-    setComboMethod("decompose");
+    setPickedFacet(null);
+    setComboStage("facets");
     setComboDirection(null);
     setComboLens(undefined);
     setComboResult(undefined);
     setAxis("direction");
+    // 고르자마자 칩을 펼친다(분해). 칩 자체의 작동 원리를 보는 단계라
+    // 실행결과 형태는 붙이지 않는다.
+    void runDecomposeChip(kind ?? "object", text, topicDirectionId, null, null);
   };
   const resetCombine = () => {
     setPicked(null);
-    setComboStage("config");
+    setPickedFacet(null);
+    setComboStage("facets");
   };
-  // 조합 설정 — 유저가 고르기 전엔 현재 스코프 값을 기본으로 보여준다.
-  const comboDirectionId =
-    comboDirection ??
-    (comboMethod === "expand" ? topicExpandDirectionId : topicDirectionId);
+  // 조합 설정 — 유저가 고르기 전엔 지금 보고 있던 축·원리의 설정을 그대로
+  // 기본값으로 쓴다(예: 실행결과가 제품이면 제품 유지).
+  const comboDirectionId = comboDirection ?? currentDirection;
   const comboLensValue = comboLens !== undefined ? comboLens : currentLens;
   const comboResultValue =
     comboResult !== undefined ? comboResult : currentResultType;
@@ -314,19 +346,17 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
       : null;
   const pickedKind: ChipKind = picked?.kind ?? "object";
   const pickedKey = picked ? `${pickedKind}::${picked.text}` : null;
-  const unfoldChip = () => {
-    if (!picked) return;
-    setComboStage("facets");
-    void runDecomposeChip(
-      pickedKind,
-      picked.text,
-      comboDirectionId,
-      comboLensValue ?? null,
-      comboResultValue ?? null,
-    );
+  const choosePickedFacet = (f: { axis: string; principle: string }) => {
+    setPickedFacet(f);
+    setComboStage("config");
+    setAxis("direction");
   };
   const combineWith = (chipFacet: { axis: string; principle: string } | null) => {
     if (!picked) return;
+    const dirLabel =
+      customDirections.find((d) => d.id === comboDirectionId)?.label ??
+      kBuiltinDirections.find((d) => d.id === comboDirectionId)?.label ??
+      comboDirectionId;
     void runCombine({
       chipKind: picked.kind,
       chipCategory: picked.category ?? null,
@@ -334,9 +364,12 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
       chipFacet,
       topicFacet,
       lens: comboLensValue ?? null,
+      directionLabel: dirLabel,
+      resultType: comboResultValue ?? null,
     });
     resetCombine();
   };
+  comboRunnerRef.current = pickedFacet ? () => combineWith(pickedFacet) : null;
 
   const openFullPanel = () => {
     setChipPanelFullScreen(true);
@@ -577,8 +610,8 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
       if (key !== "library") setChipLibCat(null);
     } else {
       setAxis(key as Axis);
-      // facet 고르는 중에 설정 탭을 누르면 설정 단계로 되돌아간다.
-      if (comboActive) setComboStage("config");
+      // facet을 고른 뒤에만 설정 단계로 갈 수 있다.
+      if (comboActive && pickedFacet) setComboStage("config");
     }
   };
 
@@ -611,7 +644,7 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
   // 단계는 조합 전용 값에 바인딩.
   const renderSettingRow = (combo: boolean) => {
     if (axis === "direction") {
-      const method = combo ? comboMethod : isExpand ? "expand" : "decompose";
+      const method = combo ? "decompose" : isExpand ? "expand" : "decompose";
       return (
         <DirectionChipRow
           axis={method}
@@ -645,7 +678,7 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
   const SEG_BASE =
     "shrink-0 rounded-full px-4 py-2 text-[14px] transition-colors md:px-3 md:py-1 md:text-[11px]";
 
-  // 조합 헤더: [‹] [칩] [분해|확장] … [펼치기 / 조합 중]
+  // 조합 헤더: [‹] [칩] (› 고른 facet) … [조합 중]
   const renderComboHeader = () => {
     if (!picked) return null;
     const busy = combineStatus === "loading";
@@ -654,7 +687,7 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
         <button
           type="button"
           onClick={() =>
-            comboStage === "facets" ? setComboStage("config") : resetCombine()
+            comboStage === "config" ? setComboStage("facets") : resetCombine()
           }
           className={BACK_BTN}
           aria-label="이전 단계"
@@ -662,40 +695,17 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
           ‹
         </button>
         <span className={`${CHIP_BASE} ${CHIP_ACTIVE}`}>{picked.text}</span>
-        <div className="flex shrink-0 gap-0.5 rounded-full bg-white/[0.06] p-0.5">
-          {(["decompose", "expand"] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => {
-                setComboMethod(m);
-                setComboDirection(null);
-                setComboStage("config");
-              }}
-              className={`${SEG_BASE} ${
-                comboMethod === m
-                  ? "bg-white/[0.18] text-text-primary"
-                  : "text-text-muted hover:text-text-primary"
-              }`}
-            >
-              {m === "expand" ? "확장" : "분해"}
-            </button>
-          ))}
-        </div>
+        {comboStage === "config" && pickedFacet && (
+          <span className="min-w-0 truncate text-[13px] text-text-secondary md:text-[11px]">
+            › {pickedFacet.axis}
+          </span>
+        )}
         <div className="flex-1" />
-        {comboStage === "config" ? (
-          <button
-            type="button"
-            onClick={unfoldChip}
-            className="shrink-0 rounded-full bg-white/[0.22] px-4 py-2 text-[14px] font-medium text-text-primary hover:bg-white/[0.3] md:px-3 md:py-1 md:text-[11px]"
-          >
-            펼치기 →
-          </button>
-        ) : busy ? (
+        {busy && (
           <span className="shrink-0 px-2 text-[12px] text-text-muted md:text-[11px]">
             조합 중…
           </span>
-        ) : null}
+        )}
       </div>
     );
   };
@@ -711,18 +721,35 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
       );
     }
     return (
-      <div className="flex gap-1 overflow-x-auto whitespace-nowrap">
-        {Object.entries(facets).map(([ax, principle]) => (
-          <button
-            key={ax}
-            type="button"
-            title={principle}
-            onClick={() => combineWith({ axis: ax, principle })}
-            className={`${CHIP_BASE} ${CHIP_INACTIVE}`}
-          >
-            {ax}
-          </button>
-        ))}
+      <div className="flex gap-2 overflow-x-auto pb-1">
+        {Object.entries(facets).map(([ax, principle]) => {
+          const on = pickedFacet?.axis === ax;
+          return (
+            <button
+              key={ax}
+              type="button"
+              onClick={() => choosePickedFacet({ axis: ax, principle })}
+              className={`w-[15rem] shrink-0 rounded-lg px-3 py-2 text-left transition-colors ${
+                on ? "bg-white text-black" : "bg-white/[0.08] hover:bg-white/[0.12]"
+              }`}
+            >
+              <div
+                className={`text-[13px] font-semibold md:text-[11px] ${
+                  on ? "text-black" : "text-text-primary"
+                }`}
+              >
+                {ax}
+              </div>
+              <div
+                className={`mt-0.5 text-[12px] leading-5 md:text-[10px] md:leading-4 ${
+                  on ? "text-black/70" : "text-text-secondary"
+                }`}
+              >
+                {principle}
+              </div>
+            </button>
+          );
+        })}
       </div>
     );
   };
@@ -731,7 +758,7 @@ export default function BottomBar({ mode }: { mode: TopMode | null }) {
     <div className="mx-auto flex w-full flex-col gap-2 px-3 md:max-w-[560px] md:px-0">
       {comboActive && renderComboHeader()}
       {/* Content row — 선택된 탭의 칩 나열 */}
-      <div className="min-h-[2.5rem]">
+      <div className="min-h-[2.5rem] max-h-[12rem] overflow-y-auto">
         {showChipTabs
           ? renderChipContent()
           : comboActive
