@@ -11,8 +11,8 @@ export type ThinkingDirection = {
 };
 
 export const kBuiltinDirections: ThinkingDirection[] = [
-  { id: "design", label: "설계", axes: ["decompose"] },
   { id: "principle", label: "원리", axes: ["decompose"] },
+  { id: "design", label: "설계", axes: ["decompose"] },
   { id: "problems", label: "문제 분해", axes: ["decompose"] },
   { id: "interpretation", label: "해석", axes: ["decompose"] },
   { id: "counter", label: "반박/모순", axes: ["decompose"] },
@@ -30,10 +30,10 @@ export const kBuiltinDirections: ThinkingDirection[] = [
   { id: "macro", label: "거시 파급", axes: ["expand"] },
 ];
 
-// "설계" is the default: the first decompose uses the category axes and
-// sub-facets become buildable design principles. "원리" (philosophical
-// re-decomposition) stays available as an explicit pick.
-export const DEFAULT_DIRECTION_ID = "design";
+// "원리" (philosophical re-decomposition) is the default. "설계" stays
+// available as an explicit pick: the first decompose then uses the
+// category axes and sub-facets become buildable design principles.
+export const DEFAULT_DIRECTION_ID = "principle";
 export const isDesignDirection = (id: string | undefined): boolean =>
   id === "design";
 export const DEFAULT_EXPAND_DIRECTION_ID = "parallel";
