@@ -48,6 +48,8 @@ export type CombineInput = {
   chipReason?: string | null;
   chipFacet?: { axis: string; principle: string } | null;
   topicFacet?: { axis: string; principle: string } | null;
+  // topicFacet 축의 특정 항목(예: 증명 요건)에 결과를 묶을 때 그 이름.
+  topicName?: string | null;
   // 조합 전용 렌즈. 생략 시 전역 selectedLens.
   lens?: SelectedLens | null;
   // 조합 결과를 어떤 사고 방향·실행 결과 형태로 낼지.
@@ -2643,9 +2645,10 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
           : input.chipText;
         const topicAxis = input.topicFacet?.axis ?? selectedPrinciple?.axis ?? null;
         const topicName =
-          input.topicFacet?.axis
+          input.topicName ??
+          (input.topicFacet?.axis
             ? "축 전체"
-            : selectedPrinciple?.name ?? null;
+            : selectedPrinciple?.name ?? null);
         const now = Date.now();
         const recs: CombinedIdeaRecord[] = rawIdeas.map((idea, i) => ({
           ...idea,

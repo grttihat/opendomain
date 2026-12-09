@@ -24,17 +24,14 @@ const MODES: { key: TopMode; label: string; icon: JSX.Element }[] = [
     ),
   },
   {
-    key: "expand",
-    label: "확장",
+    key: "chip",
+    label: "조합",
     icon: (
       <svg viewBox="0 0 24 24" fill="none" className="h-4 w-4">
-        <path
-          d="M4 14v6h6M20 10V4h-6M4 20l7-7M20 4l-7 7"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
+        <rect x="4" y="4" width="7" height="7" rx="1" stroke="currentColor" strokeWidth="1.5" />
+        <rect x="13" y="4" width="7" height="7" rx="1" stroke="currentColor" strokeWidth="1.5" />
+        <rect x="4" y="13" width="7" height="7" rx="1" stroke="currentColor" strokeWidth="1.5" />
+        <rect x="13" y="13" width="7" height="7" rx="1" stroke="currentColor" strokeWidth="1.5" />
       </svg>
     ),
   },
@@ -50,18 +47,6 @@ const MODES: { key: TopMode; label: string; icon: JSX.Element }[] = [
           strokeLinecap="round"
           strokeLinejoin="round"
         />
-      </svg>
-    ),
-  },
-  {
-    key: "chip",
-    label: "조합",
-    icon: (
-      <svg viewBox="0 0 24 24" fill="none" className="h-4 w-4">
-        <rect x="4" y="4" width="7" height="7" rx="1" stroke="currentColor" strokeWidth="1.5" />
-        <rect x="13" y="4" width="7" height="7" rx="1" stroke="currentColor" strokeWidth="1.5" />
-        <rect x="4" y="13" width="7" height="7" rx="1" stroke="currentColor" strokeWidth="1.5" />
-        <rect x="13" y="13" width="7" height="7" rx="1" stroke="currentColor" strokeWidth="1.5" />
       </svg>
     ),
   },
@@ -237,6 +222,25 @@ export default function TopBar({
       return;
     }
     runAction();
+  };
+
+  // 증명은 고를 설정이 없다 — 버튼을 누르면 지금 보고 있는 대상(원리 >
+  // 축 > 주제)을 바로 필수 부품으로 분해해 가능/불가능을 매긴다.
+  const runVerifyNow = () => {
+    if (selectedPrinciple) {
+      const sp = selectedPrinciple;
+      void runVerifyFacet(sp.axis, sp.name, sp.text, principleVerifyLens[principleScopePk!] ?? null);
+    } else if (focusedAxis) {
+      const principle = decomposition?.axisToPrinciple?.[focusedAxis] ?? focusedAxis;
+      void runVerifyFacet(focusedAxis, "축 전체", principle, principleVerifyLens[principleKey(focusedAxis, "축 전체")] ?? null);
+    } else if (rootTopic) {
+      setTopicMode("verify");
+      void runVerifyFacet("주제", rootTopic, rootTopic, principleVerifyLens[`주제::${rootTopic}`] ?? null);
+    } else {
+      return;
+    }
+    onRun?.();
+    inputRef.current?.blur();
   };
 
   const runAction = () => {
@@ -495,7 +499,8 @@ export default function TopBar({
           const active = mode === m.key;
           // 메모 버튼은 저장할 축/주제가 있어야 활성. 홈(아무것도 없음)에서는
           // 비활성 — 유저가 "뭘 저장할지" 모호해지는 걸 방지한다.
-          const disabled = m.key === "memo" && !activeTopic;
+          const disabled =
+            (m.key === "memo" && !activeTopic) || (m.key === "verify" && !rootTopic);
           return (
             <button
               key={m.key}
@@ -503,6 +508,11 @@ export default function TopBar({
               disabled={disabled}
               onClick={() => {
                 if (disabled) return;
+                // 증명은 모드로 머물지 않고 누르는 즉시 실행된다.
+                if (m.key === "verify") {
+                  runVerifyNow();
+                  return;
+                }
                 onModeChange(active ? null : m.key);
               }}
               className={`flex flex-1 flex-col items-center gap-1 rounded-full py-1.5 text-[11px] transition-colors ${

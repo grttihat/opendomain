@@ -35,6 +35,7 @@ import {
 } from "@/lib/verify";
 import MemoStack from "./MemoStack";
 import PendingTopicCard from "./PendingTopicCard";
+import WrightVerifyCard from "./WrightVerifyCard";
 import ChipifyCard from "./ChipifyCard";
 import MemoFolderList from "./MemoFolderList";
 
@@ -1452,7 +1453,6 @@ function AxisRow({
     label: "축",
   };
   const journeyEntries: AncestorEntry[] = [...ancestorEntries, currentEntry];
-  const axisVerifyGens = verifyDerived[axisPk] ?? [];
   const [timelineOpen, setTimelineOpen] = useState(false);
   const controlsRef = useRef<HTMLDivElement>(null);
   const generationsRef = useRef<HTMLDivElement>(null);
@@ -1580,21 +1580,12 @@ function AxisRow({
           })}
         </div>
       )}
-      {showControls && axisVerifyGens.length > 0 && (
-        <div className="flex shrink-0 snap-center flex-col gap-4 md:pl-4">
-          {axisVerifyGens.map((v) => {
-            const st = verifyDerivedStatus[v.key];
-            return (
-              <VerifyReportCard
-                key={v.key}
-                lens={v.lens}
-                report={v.report}
-                status={st}
-                parentAxis={axis}
-              />
-            );
-          })}
-        </div>
+      {showControls && (
+        <VerifyColumn
+          pk={axisPk}
+          parentAxis={axis}
+          className="flex shrink-0 snap-center flex-col gap-4 md:pl-4"
+        />
       )}
       {showControls &&
         (axisCombinedIdeas.length > 0 || showAxisCombineLoading) && (
@@ -2093,7 +2084,6 @@ export function FacetNode({
 
   const pk = principleKey(rootAxis, pathName);
   const isBlocker = blockerPrinciples.has(pk);
-  const verifyGens = verifyDerived[pk] ?? [];
   const isSel =
     selectedPrinciple?.axis === rootAxis && selectedPrinciple?.name === pathName;
   const derived = subFacetDerived[pk] ?? [];
@@ -2335,21 +2325,12 @@ export function FacetNode({
         </div>
       )}
 
-      {expanded && verifyGens.length > 0 && (
-        <div className="flex shrink-0 snap-center flex-col gap-3 md:ml-4">
-          {verifyGens.map((v) => {
-            const st = verifyDerivedStatus[v.key];
-            return (
-              <VerifyReportCard
-                key={v.key}
-                lens={v.lens}
-                report={v.report}
-                status={st}
-                parentAxis={rootAxis}
-              />
-            );
-          })}
-        </div>
+      {expanded && (
+        <VerifyColumn
+          pk={pk}
+          parentAxis={rootAxis}
+          className="flex shrink-0 snap-center flex-col gap-3 md:ml-4"
+        />
       )}
 
       {expanded && chips.length > 0 && (
@@ -2489,395 +2470,57 @@ export function CombinedIdeasBoardSection({
   );
 }
 
-type VerifyReportCardProps = {
-  lens: SelectedLens | null;
-  report: {
-    target: string;
-    baselineProduct?: string;
-    baselineLimitation?: string;
-    requirements: RequirementPart[];
-    edges: RequirementEdge[];
-    danglingNeeds: DanglingNeed[];
-  };
-  status?: "idle" | "loading" | "error";
-  parentAxis: string;
-};
-
-// Renders a single verify generation as a *typed-requirement composition*:
-//   - header pill (증명 · lens)
-//   - target line (목표)
-//   - 필수 요건 list — each requirement is a card with:
-//       · name + feasibility badge (가능 / 불가능 / 판정보류)
-//       · description + rationale
-//       · 입력 pills (red if dangling, green if supplied by an edge)
-//       · 출력 pills
-//       · when infeasible: substituteDirections rendered as FacetNodes so
-//         the user can further decompose / combine them with chips.
-//   - 누락 매칭 list — dangling input tokens that no requirement supplies.
-function VerifyReportCard({
-  lens,
-  report,
-  status,
+// 증명 결과 열 — 증명 버튼은 누르는 즉시 실행되므로, 결과가 오기 전부터
+// "증명 중" 카드를 띄우고 그 열로 스크롤해 화면 밖에 생기지 않게 한다.
+function VerifyColumn({
+  pk,
   parentAxis,
-}: VerifyReportCardProps) {
-  const {
-    selectPrinciple,
-    setChipFocusTargetOutput,
-    setChipFocusExcludeNeed,
-    setChipFocusRequirements,
-    setChipPanelOpen,
-    runRecommendChips,
-    runChipFocusMatrix,
-    expandedPrinciples,
-    markPrincipleExpanded,
-  } = useIdea();
-  const matrixReqs = report.requirements.map((r) => ({
-    id: r.id,
-    name: r.name,
-    needs: r.needs,
-    provides: r.provides,
-  }));
-  // Topological sort by edges (provides→needs). This drives both the
-  // compact 실행 흐름 pipeline and the detailed requirement list below,
-  // so a user reads the chain of dependencies in one consistent order.
-  // Tier (기반 → 결합 → 완성) is used only as a tiebreaker when the DAG
-  // leaves siblings unordered.
-  const tierOrder: Record<string, number> = { 기반: 0, 결합: 1, 완성: 2 };
-  const orderedReqs = (() => {
-    const reqs = report.requirements;
-    const byId = new Map(reqs.map((r) => [r.id, r] as const));
-    const inDeg = new Map<string, number>();
-    const outAdj = new Map<string, string[]>();
-    for (const r of reqs) {
-      inDeg.set(r.id, 0);
-      outAdj.set(r.id, []);
-    }
-    for (const e of report.edges) {
-      if (!byId.has(e.fromId) || !byId.has(e.toId)) continue;
-      inDeg.set(e.toId, (inDeg.get(e.toId) ?? 0) + 1);
-      outAdj.get(e.fromId)!.push(e.toId);
-    }
-    const prio = (r: RequirementPart) =>
-      (tierOrder[r.tier] ?? 9) * 100 + r.id.charCodeAt(0);
-    const queue: RequirementPart[] = reqs
-      .filter((r) => (inDeg.get(r.id) ?? 0) === 0)
-      .sort((a, b) => prio(a) - prio(b));
-    const order: RequirementPart[] = [];
-    const seen = new Set<string>();
-    while (queue.length > 0) {
-      queue.sort((a, b) => prio(a) - prio(b));
-      const cur = queue.shift()!;
-      if (seen.has(cur.id)) continue;
-      seen.add(cur.id);
-      order.push(cur);
-      for (const toId of outAdj.get(cur.id) ?? []) {
-        inDeg.set(toId, (inDeg.get(toId) ?? 0) - 1);
-        if ((inDeg.get(toId) ?? 0) === 0 && !seen.has(toId)) {
-          const next = byId.get(toId);
-          if (next) queue.push(next);
-        }
-      }
-    }
-    // Safety net: append disconnected / cycle-stuck nodes in tier order.
-    for (const r of [...reqs].sort((a, b) => prio(a) - prio(b))) {
-      if (!seen.has(r.id)) order.push(r);
-    }
-    return order;
-  })();
-
-  // Click a dangling need pill: find chips that *provide* that token.
-  const openChipPanelForOutput = (token: string, requirementId: string) => {
-    const owner = report.requirements.find((r) => r.id === requirementId);
-    const sel = {
-      axis: parentAxis,
-      name: `${token} 공급원`,
-      text: owner
-        ? `${owner.name} 요건이 필요로 하는 "${token}"의 공급원`
-        : `"${token}"의 공급원`,
-    };
-    selectPrinciple(sel);
-    setChipFocusTargetOutput(token);
-    setChipFocusExcludeNeed(null);
-    setChipFocusRequirements(matrixReqs);
-    setChipPanelOpen(true);
-    void runChipFocusMatrix(sel.axis, sel.name, sel.text);
-  };
-
-  // Click a non-dangling need pill: find lateral alternatives — "produce
-  // the owner's provides WITHOUT depending on this need" (wingless-fan).
-  const openChipPanelExcludingNeed = (
-    excludeToken: string,
-    owner: RequirementPart,
-  ) => {
-    const targetProvide = owner.provides[0];
-    if (!targetProvide) return;
-    const sel = {
-      axis: parentAxis,
-      name: `${targetProvide} 공급원 (${excludeToken} 제외)`,
-      text: `${owner.name} 요건을 "${excludeToken}" 없이 구현하는 대안 — ${targetProvide}을(를) 다른 메커니즘으로 산출`,
-    };
-    selectPrinciple(sel);
-    setChipFocusTargetOutput(targetProvide);
-    setChipFocusExcludeNeed(excludeToken);
-    setChipFocusRequirements(matrixReqs);
-    setChipPanelOpen(true);
-    void runChipFocusMatrix(sel.axis, sel.name, sel.text);
-  };
-
-  const widthCls = "w-[max(24vw,260px)] max-md:w-[calc(100vw-1.5rem)]";
-
+  className,
+}: {
+  pk: string;
+  parentAxis: string;
+  className: string;
+}) {
+  const { verifyDerived, verifyDerivedStatus, decomposition } = useIdea();
+  const gens = verifyDerived[pk] ?? [];
+  const loading = Object.entries(verifyDerivedStatus).some(
+    ([k, s]) => s === "loading" && k.startsWith(`${pk}::`),
+  );
+  const ref = useRef<HTMLDivElement>(null);
+  const trigger = `${gens.length}:${loading}`;
+  useLayoutEffect(() => {
+    if (!loading && gens.length === 0) return;
+    const el = ref.current?.lastElementChild as HTMLElement | null;
+    if (!el) return;
+    const raf = requestAnimationFrame(() => {
+      const scroller = findScrollAncestor(el);
+      if (scroller) scrollElementIntoView(scroller, el);
+    });
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trigger]);
+  if (!loading && gens.length === 0) return null;
   return (
-    <div className="flex flex-col gap-2 md:pl-8">
-      <span className="inline-flex w-fit items-center rounded-full border border-amber-400/70 bg-amber-500/25 px-2.5 py-0.5 text-[10px] font-medium text-amber-100">
-        증명 · {lensLabel(lens)}
-      </span>
-      {status === "loading" && (
-        <div className="text-[11px] text-text-muted">검증 중…</div>
-      )}
-      {status === "error" && (
-        <div className="text-[11px] text-red-400">검증 실패</div>
-      )}
-      {report.target && (
-        <div
-          className={`${widthCls} text-[13px] leading-5 text-text-primary md:text-[12px] md:leading-4`}
-        >
-          <span className="text-[10px] uppercase tracking-wider text-text-muted">
-            목표
-          </span>
-          <div className="mt-0.5 font-semibold">{report.target}</div>
+    <div
+      ref={ref}
+      className={`${className} w-[calc(100vw-2rem)] max-w-full px-1 md:w-[560px]`}
+    >
+      {gens.map((v) => (
+        <WrightVerifyCard
+          key={v.key}
+          genKey={v.key}
+          lens={v.lens}
+          report={v.report}
+          status={verifyDerivedStatus[v.key]}
+          axis={parentAxis}
+          topicText={decomposition?.topicText ?? ""}
+        />
+      ))}
+      {loading && (
+        <div className="w-[min(85vw,22rem)] rounded-2xl bg-white/[0.08] px-4 py-5 text-[13px] text-text-muted">
+          필요한 부품으로 나눠 증명하는 중…
         </div>
       )}
-      {report.baselineLimitation && (
-        <div
-          className={`${widthCls} rounded-md bg-white/[0.04] px-3 py-2 text-[11px] leading-5 md:text-[10px] md:leading-4`}
-        >
-          <div className="text-text-secondary">
-            <span className="text-[9px] uppercase tracking-wider text-rose-200/80">
-              한계 ·{" "}
-            </span>
-            {report.baselineLimitation}
-          </div>
-        </div>
-      )}
-      {orderedReqs.length > 0 && (
-        <div
-          className={`${widthCls} rounded-md bg-white/[0.04] px-3 py-2`}
-        >
-          <div className="mb-1.5 text-[9px] uppercase tracking-wider text-text-muted">
-            실행 흐름
-          </div>
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5">
-            {orderedReqs.map((r, i) => {
-              const pal = feasibilityPalette[r.feasibility];
-              const weak =
-                r.feasibility === "infeasible" || r.feasibility === "unknown";
-              return (
-                <Fragment key={r.id}>
-                  {i > 0 && (
-                    <span className="text-[11px] text-text-muted md:text-[10px]">
-                      →
-                    </span>
-                  )}
-                  <span
-                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] md:text-[10px] ${pal.bg} ${pal.text}`}
-                  >
-                    <span className="font-bold">{r.id}</span>
-                    <span>{r.name}</span>
-                    {weak && (
-                      <span
-                        className={
-                          r.feasibility === "infeasible"
-                            ? "text-rose-200"
-                            : "text-slate-200"
-                        }
-                      >
-                        ⚠
-                      </span>
-                    )}
-                  </span>
-                </Fragment>
-              );
-            })}
-          </div>
-        </div>
-      )}
-      <ul className={`${widthCls} flex flex-col gap-0.5`}>
-        {orderedReqs.map((r) => {
-          const pal = feasibilityPalette[r.feasibility];
-          const hasIO = r.needs.length > 0 || r.provides.length > 0;
-          const pk = principleKey(parentAxis, r.name);
-          const isExpanded = expandedPrinciples.has(pk);
-          const expandReq = () => {
-            const sel = {
-              axis: parentAxis,
-              name: r.name,
-              text: r.description || r.name,
-            };
-            selectPrinciple(sel);
-            markPrincipleExpanded(pk);
-            void runRecommendChips(parentAxis, r.name, sel.text);
-          };
-          if (isExpanded) {
-            // Hand off to the standard FacetNode so the user gets the
-            // same decompose controller as any other facet in the tree.
-            return (
-              <li key={r.id}>
-                <FacetNode
-                  rootAxis={parentAxis}
-                  pathName={r.name}
-                  facetName={`${r.id}. ${r.description || r.name}`}
-                  facetText={
-                    r.rationale ||
-                    (hasIO
-                      ? `${r.needs.join(" + ")}${r.provides.length ? ` → ${r.provides.join(" + ")}` : ""}`
-                      : r.description)
-                  }
-                />
-              </li>
-            );
-          }
-          return (
-            <li key={r.id}>
-              <button
-                onClick={expandReq}
-                title="클릭하여 이 요건을 다시 분해"
-                className={`flex w-full flex-col gap-0.5 rounded-md px-3 py-1.5 text-left transition-colors ${pal.bg} hover:brightness-110`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div
-                    className={`text-[13px] md:text-[11px] ${pal.text}`}
-                  >
-                    <span className="font-semibold">
-                      {r.id}. {r.description || r.name}
-                    </span>
-                    {r.description && r.name && r.description !== r.name && (
-                      <span
-                        className={`ml-1 text-[11px] font-normal md:text-[10px] ${
-                          r.feasibility === "infeasible"
-                            ? "text-rose-200/80"
-                            : "text-text-muted"
-                        }`}
-                      >
-                        ({r.name})
-                      </span>
-                    )}
-                  </div>
-                  <span
-                    className={`shrink-0 inline-flex items-center rounded-full px-2 py-0.5 text-[9px] font-bold tracking-wider ${pal.chip}`}
-                  >
-                    {feasibilityLabel[r.feasibility]}
-                  </span>
-                </div>
-                {hasIO && (
-                  <div
-                    className={`text-[10px] leading-4 md:text-[9px] ${
-                      r.feasibility === "infeasible"
-                        ? "text-rose-200/80"
-                        : "text-text-muted"
-                    }`}
-                  >
-                    {r.needs.length > 0 && r.needs.join(" + ")}
-                    {r.needs.length > 0 && r.provides.length > 0 && " → "}
-                    {r.provides.length > 0 && r.provides.join(" + ")}
-                  </div>
-                )}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      {/* 약점 → 새 목표 (여러 개 공존 가능). 각 약점이 자기 목표문과
-          자기 해결 매트릭스를 갖는다. 사용자가 어느 쪽부터 뚫을지 고름.
-          약점 종류:
-            · infeasible — conflictingNeed 혹은 첫 need를 제외하고 매칭
-            · unknown — 신뢰도 낮음, provides를 공급원 매칭
-            · dangling need — 아무도 공급 안 하는 토큰, 공급원 매칭 */}
-      {(() => {
-        type WeakPoint = {
-          key: string;
-          label: string;
-          reason: string;
-          subGoal: string;
-          onResolve: () => void;
-        };
-        const weakPoints: WeakPoint[] = [];
-
-        for (const r of orderedReqs) {
-          if (r.feasibility === "infeasible") {
-            const target = r.provides[0];
-            const exclude =
-              r.conflictingNeed ?? r.needs[0] ?? undefined;
-            weakPoints.push({
-              key: `req-${r.id}`,
-              label: `${r.id}. ${r.name}`,
-              reason:
-                r.rationale ||
-                (exclude ? `"${exclude}"가 다른 요건과 모순` : "구현 불가"),
-              subGoal:
-                r.resolvedGoal ||
-                (exclude && target
-                  ? `${exclude} 없이 ${target}을 만드는 방법`
-                  : r.name),
-              onResolve: () => {
-                if (exclude) openChipPanelExcludingNeed(exclude, r);
-                else if (target) openChipPanelForOutput(target, r.id);
-              },
-            });
-          } else if (r.feasibility === "unknown") {
-            const target = r.provides[0];
-            weakPoints.push({
-              key: `req-${r.id}`,
-              label: `${r.id}. ${r.name}`,
-              reason: r.rationale || "현재 정보로는 성립 여부 판정 불가",
-              subGoal: target
-                ? `${target}을 안정적으로 만드는 방법`
-                : `${r.name}의 성립 조건`,
-              onResolve: () => {
-                if (target) openChipPanelForOutput(target, r.id);
-              },
-            });
-          }
-        }
-        // dangling need(공급원 없음)는 약점으로 노출하지 않음.
-        // "구체적인 모순/판정불가"가 있는 요건만 사용자가 뚫을 가치가 있음.
-        if (weakPoints.length === 0) return null;
-
-        const circled = ["①", "②", "③", "④", "⑤", "⑥", "⑦"];
-
-        return (
-          <>
-            <div
-              className={`${widthCls} mt-1 text-[11px] text-text-muted md:text-[10px]`}
-            >
-              {weakPoints.length === 1
-                ? "약점 발견 — 새 목표"
-                : `약점 ${weakPoints.length}개 — 어느 쪽부터 뚫을까?`}
-            </div>
-            {weakPoints.map((wp, i) => (
-              <div
-                key={wp.key}
-                className={`${widthCls} flex flex-col gap-2 rounded-md bg-white/[0.16] px-3 py-3`}
-              >
-                <div className="text-[10px] uppercase tracking-wider text-text-muted">
-                  {circled[i] ?? `(${i + 1})`} {wp.label}
-                </div>
-                <div className="text-[11px] leading-4 text-rose-200/80 md:text-[10px]">
-                  {wp.reason}
-                </div>
-                <div className="text-[14px] font-bold leading-5 text-text-primary md:text-[13px] md:leading-5">
-                  {wp.subGoal}
-                </div>
-                <button
-                  onClick={wp.onResolve}
-                  className="mt-1 inline-flex w-fit items-center gap-1.5 rounded-full bg-white px-4 py-2 text-[13px] font-bold text-black transition-opacity hover:opacity-90 md:text-[12px]"
-                >
-                  해결 → 매트릭스
-                </button>
-              </div>
-            ))}
-          </>
-        );
-      })()}
     </div>
   );
 }

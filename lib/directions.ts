@@ -8,26 +8,31 @@ export type ThinkingDirection = {
   // produce part-of children (zoom-in); expansion directions produce
   // adjacent-to children (zoom-out). Omit = decompose-only (legacy default).
   axes?: ThinkingAxis[];
+  // No longer offered in the menu; kept so cards made with it still show
+  // their label and re-run with the same prompt.
+  retired?: boolean;
 };
 
+// The 확장 mode was folded into 분해: the menu is 6 inward directions
+// followed by the 2 outward ones (analog, parallel). Those two keep the
+// "expand" axis because the prompts switch to the adjacent-topic framing
+// based on it (see isExpandDirection).
 export const kBuiltinDirections: ThinkingDirection[] = [
   { id: "principle", label: "원리", axes: ["decompose"] },
-  { id: "design", label: "설계", axes: ["decompose"] },
   { id: "problems", label: "문제 분해", axes: ["decompose"] },
-  { id: "interpretation", label: "해석", axes: ["decompose"] },
   { id: "counter", label: "반박/모순", axes: ["decompose"] },
   { id: "emotion", label: "감정", axes: ["decompose"] },
   { id: "question", label: "질문", axes: ["decompose"] },
-  { id: "expansion", label: "확장", axes: ["decompose"] },
   { id: "elements", label: "요소", axes: ["decompose"] },
-  // Expansion-axis directions. Each produces children that stand as
-  // independent root topics (adjacent spaces, not internal parts).
   { id: "analog", label: "유사 메커니즘", axes: ["expand"] },
   { id: "parallel", label: "역사 평행", axes: ["expand"] },
-  { id: "tool", label: "분석 도구", axes: ["expand"] },
-  { id: "tension", label: "대립 입장", axes: ["expand"] },
-  { id: "downstream", label: "파생 담론", axes: ["expand"] },
-  { id: "macro", label: "거시 파급", axes: ["expand"] },
+  { id: "design", label: "설계", axes: ["decompose"], retired: true },
+  { id: "interpretation", label: "해석", axes: ["decompose"], retired: true },
+  { id: "expansion", label: "확장", axes: ["decompose"], retired: true },
+  { id: "tool", label: "분석 도구", axes: ["expand"], retired: true },
+  { id: "tension", label: "대립 입장", axes: ["expand"], retired: true },
+  { id: "downstream", label: "파생 담론", axes: ["expand"], retired: true },
+  { id: "macro", label: "거시 파급", axes: ["expand"], retired: true },
 ];
 
 // "원리" (philosophical re-decomposition) is the default. "설계" stays
@@ -53,8 +58,9 @@ export const directionsForAxis = (
   axis: ThinkingAxis,
   custom: ThinkingDirection[],
 ): ThinkingDirection[] => {
+  // 분해 menu now carries every live direction, outward ones included.
   const builtin = kBuiltinDirections.filter(
-    (d) => !d.axes || d.axes.includes(axis),
+    (d) => !d.retired && (axis === "decompose" || !d.axes || d.axes.includes(axis)),
   );
   // Custom directions carry no axis tag today — expose them on decompose
   // only. Users can later override by adding an axes field to custom
