@@ -34,6 +34,7 @@ import {
   type ThinkingDirection,
 } from "@/lib/directions";
 import type { VerifyReport, FocusChipCandidate } from "@/lib/verify";
+import { kBaseConditionPk } from "@/lib/tuner";
 import type { FocusMatrixReq } from "@/lib/prompts";
 
 type Status = "idle" | "loading" | "error";
@@ -537,7 +538,11 @@ const scopedUserContext = (
   pk: string,
 ): string | undefined => {
   const topicPk = topicText ? `주제::${topicText}` : null;
-  const parts = [topicPk && topicPk !== pk ? ctx[topicPk] : undefined, ctx[pk]]
+  const parts = [
+    ctx[kBaseConditionPk],
+    topicPk && topicPk !== pk ? ctx[topicPk] : undefined,
+    ctx[pk],
+  ]
     .map((s) => s?.trim())
     .filter(Boolean);
   return parts.length > 0 ? parts.join("\n") : undefined;
@@ -1950,7 +1955,7 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
         directionId: effectiveDirectionId,
         directionLabel: directionMeta?.label,
         resultType: topicResultType,
-        userContext: principleCustomContext[pk],
+        userContext: scopedUserContext(principleCustomContext, trimmed, pk),
       });
       if (td) {
         setPendingTopic(null);
@@ -2624,6 +2629,15 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
             lens: input.lens !== undefined ? input.lens : selectedLens,
             directionLabel: input.directionLabel ?? null,
             resultType: input.resultType ?? null,
+            userContext: scopedUserContext(
+              principleCustomContext,
+              topicText,
+              input.topicFacet
+                ? principleKey(input.topicFacet.axis, input.topicName ?? "축 전체")
+                : selectedPrinciple
+                  ? principleKey(selectedPrinciple.axis, selectedPrinciple.name)
+                  : `주제::${topicText}`,
+            ),
           }),
         });
         const data = (await res.json()) as {
@@ -2672,7 +2686,7 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [decomposition, pendingTopic, selectedPrinciple, pushActivity, selectedLens],
+    [decomposition, pendingTopic, selectedPrinciple, pushActivity, selectedLens, principleCustomContext],
   );
 
   const memoAsChip = useCallback(

@@ -2,6 +2,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { principleKey, useIdea } from "../state/IdeaContext";
+import { kBaseConditionPk, parseCondition } from "@/lib/tuner";
+import { kTunerTone, TunerIcon } from "./TunerControls";
 
 export type TopMode = "decompose" | "expand" | "verify" | "chip" | "memo";
 
@@ -135,6 +137,9 @@ export default function TopBar({
   // 인풋바 태그 = 사용자가 쓴 주제 + 탐색 중 추가한 조건들. 선택한 축/원리
   // 이름은 태그로 올리지 않는다(위치 정보는 AncestorStack이 담당).
   const conditionTags: { pk: string; idx: number; text: string }[] = [];
+  splitLines(kBaseConditionPk).forEach((text, idx) =>
+    conditionTags.push({ pk: kBaseConditionPk, idx, text }),
+  );
   if (topicPk) {
     splitLines(topicPk).forEach((text, idx) =>
       conditionTags.push({ pk: topicPk, idx, text }),
@@ -386,13 +391,16 @@ export default function TopBar({
             </span>
           )}
 
-          {conditionTags.map((c) => (
+          {conditionTags.map((c) => {
+            const pc = parseCondition(c.text);
+            return (
             <span
               key={`${c.pk}-${c.idx}`}
-              className="inline-flex items-center gap-1 rounded-full bg-white/[0.1] py-1 pl-3 pr-1 text-[12px] text-text-primary md:text-[11px]"
-              title={c.text}
+              className={`inline-flex items-center gap-1 rounded-full border py-1 pl-2.5 pr-1 text-[12px] md:text-[11px] ${kTunerTone[pc.kind ?? "free"]}`}
+              title={c.pk === kBaseConditionPk ? `기본 조건 · ${c.text}` : c.text}
             >
-              <span className="max-w-[140px] truncate">+ {c.text}</span>
+              {pc.kind ? <TunerIcon kind={pc.kind} /> : <span>+</span>}
+              <span className="max-w-[140px] truncate">{pc.text}</span>
               <button
                 type="button"
                 onClick={() => removeCondition(c.pk, c.idx)}
@@ -409,7 +417,8 @@ export default function TopBar({
                 </svg>
               </button>
             </span>
-          ))}
+            );
+          })}
 
           <textarea
             ref={inputRef}

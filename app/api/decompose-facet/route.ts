@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { formatUserContext } from "@/lib/tuner";
 import { facetKey } from "@/lib/fewshot";
 import { callLLM, parseAxesJson, pickProvider } from "@/lib/llm";
 import { facetDecompositionSystemPrompt } from "@/lib/prompts";
@@ -70,7 +71,7 @@ export async function POST(req: Request) {
       : `\n**핵심 주제 (anchor): ${body.rootTopic}** — 모든 sub-facet은 반드시 이 주제의 구체 맥락으로 되돌아와야 한다. 추상 개념·렌즈에만 매달려 주제를 놓치면 실패.`
     : "";
   const userContextLine = body.userContext?.trim()
-    ? `\n\n**사용자 추가 지시 (최우선 제약)**: ${body.userContext.trim()}`
+    ? `\n\n${formatUserContext(body.userContext)}`
     : "";
   const expanding = isExpandDirection(body.directionId);
   const user = expanding

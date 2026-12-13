@@ -17,8 +17,10 @@ import { chipSearchModeLabel, type ChipSearchMode } from "@/lib/prompts";
 import type { SelectedLens } from "@/lib/lenses";
 import type { TopMode } from "./TopBar";
 import { kBuiltinDirections } from "@/lib/directions";
+import { kBaseConditionPk } from "@/lib/tuner";
+import TunerControls from "./TunerControls";
 
-type Axis = "direction" | "lens" | "result";
+type Axis = "direction" | "lens" | "result" | "tuner";
 type ChipSubTab = "library" | "similar" | "search" | "history";
 
 const AXES: { key: Axis; label: string; icon: JSX.Element }[] = [
@@ -64,6 +66,22 @@ const AXES: { key: Axis; label: string; icon: JSX.Element }[] = [
           strokeLinejoin="round"
         />
         <path d="M5 20h14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
+    key: "tuner",
+    label: "조절기",
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" className="h-4 w-4">
+        <path
+          d="M4 7h10M18 7h2M4 17h4M12 17h8"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
+        <circle cx="16" cy="7" r="2" stroke="currentColor" strokeWidth="1.5" />
+        <circle cx="10" cy="17" r="2" stroke="currentColor" strokeWidth="1.5" />
       </svg>
     ),
   },
@@ -192,6 +210,7 @@ export default function BottomBar({
     runCombine,
     combineStatus,
     decomposition,
+    pendingTopic,
   } = useIdea();
   const [axis, setAxis] = useState<Axis>("direction");
   const [chipSubTab, setChipSubTab] = useState<ChipSubTab>("library");
@@ -267,6 +286,24 @@ export default function BottomBar({
     !scopePk && selectedAxes.size > 0
       ? (selectedAxes.values().next().value as string)
       : null;
+  // 조절기 조건이 붙는 범위 — 인풋바 태그(TopBar effectivePk)와 같다.
+  // 주제가 아직 없으면 모든 주제에 적용되는 기본 조건으로 저장한다.
+  const rootTopic = pendingTopic ?? decomposition?.topicText ?? null;
+  const tunerPk =
+    scopePk ??
+    (focusedAxis
+      ? principleKey(focusedAxis, "축 전체")
+      : rootTopic
+        ? `주제::${rootTopic}`
+        : kBaseConditionPk);
+  // AI에 실제로 함께 들어가는 범위(scopedUserContext와 같은 순서).
+  const tunerPks = Array.from(
+    new Set(
+      [kBaseConditionPk, rootTopic ? `주제::${rootTopic}` : null, tunerPk].filter(
+        (k): k is string => !!k,
+      ),
+    ),
+  );
   const currentDirection = scopePk
     ? principleDirection[scopePk] ??
       (isExpand
@@ -643,6 +680,7 @@ export default function BottomBar({
   // 사고방향/렌즈/실행결과 칩 줄 — 일반 모드는 스코프 값에, 조합 설정
   // 단계는 조합 전용 값에 바인딩.
   const renderSettingRow = (combo: boolean) => {
+    if (axis === "tuner") return <TunerControls pks={tunerPks} />;
     if (axis === "direction") {
       const method = combo ? "decompose" : isExpand ? "expand" : "decompose";
       return (

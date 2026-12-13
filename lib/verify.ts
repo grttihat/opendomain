@@ -1,3 +1,5 @@
+import { formatUserContext } from "./tuner";
+
 // Verification is **feasibility reduction via typed recombination**.
 //
 // The user has an idea; we decompose it into the parts (requirements)
@@ -424,7 +426,7 @@ export const verifyUserPrompt = (
     ? `\n(root 아이디어 맥락: ${rootTopic})`
     : "";
   const ctxLine = userContext?.trim()
-    ? `\n\n**사용자 추가 조건 (판정과 목표문에 반영)**: ${userContext.trim()}`
+    ? `\n\n${formatUserContext(userContext)}\n(판정과 목표문에도 반영한다. 제약을 지키면서 구현하기 어려운 요건은 불가로 판정한다.)`
     : "";
   return `**지금 검증할 facet** (이것이 분석 대상이다):
 "${parentPrinciple}"

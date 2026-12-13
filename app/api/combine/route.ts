@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { formatUserContext } from "@/lib/tuner";
 import { callLLM, parseCombinedIdeasJson, pickProvider } from "@/lib/llm";
 import { combineSystemPrompt } from "@/lib/prompts";
 import { chipKindLabel, modelFor, type ChipKind } from "@/lib/constants";
@@ -19,6 +20,7 @@ type Body = {
   lens?: SelectedLens | null;
   directionLabel?: string | null;
   resultType?: string | null;
+  userContext?: string | null;
 };
 
 export async function POST(req: Request) {
@@ -84,6 +86,10 @@ export async function POST(req: Request) {
   }
   if (body.resultType?.trim()) {
     lines.push(`\n## 실행 결과 형태\n- ${body.resultType.trim()} — 5가지 후보 모두 이 형태의 결과물(무엇을 만들지)로 쓴다.`);
+  }
+
+  if (body.userContext?.trim()) {
+    lines.push(`\n${formatUserContext(body.userContext)}`);
   }
 
   lines.push(`\n## 출력\n반드시 "ideas" 배열에 5개의 짧은 후보를 담아라.`);

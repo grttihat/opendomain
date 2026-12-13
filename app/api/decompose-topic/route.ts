@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { formatUserContext } from "@/lib/tuner";
 import { facetKey } from "@/lib/fewshot";
 import { callLLM, parseAxesJson, pickProvider } from "@/lib/llm";
 import {
@@ -86,7 +87,7 @@ export async function POST(req: Request) {
     : "";
   const resultLine = body.resultType ? `\n실행 결과: ${body.resultType}` : "";
   const userContextLine = body.userContext?.trim()
-    ? `\n\n**사용자 추가 지시 (최우선 제약)**: ${body.userContext.trim()}`
+    ? `\n\n${formatUserContext(body.userContext)}`
     : "";
   // When customized, present the topic as the facet-prompt engine expects
   // ("부모 facet"). Otherwise keep the historic "주제: ..." framing.
