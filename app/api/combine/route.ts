@@ -21,6 +21,8 @@ type Body = {
   directionLabel?: string | null;
   resultType?: string | null;
   userContext?: string | null;
+  // 작업대 조각 — 있으면 주제 facet/칩 대신 이 조각들을 모두 결합한다.
+  pieces?: { label: string; name: string; text: string }[];
 };
 
 export async function POST(req: Request) {
@@ -43,7 +45,13 @@ export async function POST(req: Request) {
   if (!topicText) {
     return NextResponse.json({ error: "topicText required" }, { status: 400 });
   }
-  if (topicFacets.length === 0 && chipFacets.length === 0 && !body.chipText) {
+  const pieces = (body.pieces ?? []).filter((p) => p?.name?.trim());
+  if (
+    pieces.length < 2 &&
+    topicFacets.length === 0 &&
+    chipFacets.length === 0 &&
+    !body.chipText
+  ) {
     return NextResponse.json(
       { error: "at least one topic facet or chip is required" },
       { status: 400 },
@@ -52,7 +60,15 @@ export async function POST(req: Request) {
 
   const lines: string[] = [];
   lines.push(`## 주제\n- ${topicText}`);
-  if (topicFacets.length > 0) {
+  if (pieces.length >= 2) {
+    lines.push(`\n## 작업대 조각 (${pieces.length}개 — 모두 결합)`);
+    for (const p of pieces) {
+      lines.push(`- [${p.label}] **${p.name}**${p.text?.trim() ? `: ${p.text.trim()}` : ""}`);
+    }
+    lines.push(
+      `5가지 후보 각각이 위 조각을 **모두** 함께 써야 한다. 어느 하나만 쓰거나 나열만 하지 말고, 조각들이 맞물려 하나의 작동 방식이 되게 하라.`,
+    );
+  } else if (topicFacets.length > 0) {
     lines.push(`\n## 주제 분해 축 (선택된 원리)`);
     for (const f of topicFacets) {
       lines.push(`- **${f.axis}**: ${f.principle}`);

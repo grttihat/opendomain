@@ -207,42 +207,32 @@ export default function BottomBar({
     customResultTypes,
     runDecomposeChip,
     chipDecompStatus,
-    runCombine,
     combineStatus,
     decomposition,
     pendingTopic,
+    workbench,
+    toggleWorkbenchPiece,
+    runWorkbenchCombine,
   } = useIdea();
   const [axis, setAxis] = useState<Axis>("direction");
   const [chipSubTab, setChipSubTab] = useState<ChipSubTab>("library");
   const [chipLibCat, setChipLibCat] = useState<ChipKind | null>(null);
-  // 조합 플로우: 칩 선택 → 칩이 자동으로 펼쳐짐(제목+내용) → 펼친 facet
-  // 하나 선택 → 사고방향/렌즈/실행결과 설정(기본값은 지금 보고 있던 축·원리의
-  // 설정) → 상단 인풋바 → / Enter로 조합 실행.
+  // 조합 = 작업대 서랍: 칩을 고르면 칩이 펼쳐지고(제목+내용), 펼친 면마다
+  // 작업대에 올리거나 칩을 통째로 올린다. 붙이기는 작업대(또는 인풋바 → /
+  // Enter)에서 한다.
   const [picked, setPicked] = useState<{
     kind: ChipKind | null;
     text: string;
     category?: string;
   } | null>(null);
-  const [comboStage, setComboStage] = useState<"facets" | "config">("facets");
-  const [pickedFacet, setPickedFacet] = useState<{
-    axis: string;
-    principle: string;
-  } | null>(null);
-  const comboRunnerRef = useRef<(() => void) | null>(null);
-  const comboReady =
-    mode === "chip" && picked !== null && pickedFacet !== null && comboStage === "config";
+  const benchRunRef = useRef(runWorkbenchCombine);
+  benchRunRef.current = runWorkbenchCombine;
+  const benchReady = mode === "chip" && workbench.length >= 2;
   useEffect(() => {
-    onComboReady?.(comboReady ? () => comboRunnerRef.current?.() : null);
+    onComboReady?.(benchReady ? () => void benchRunRef.current() : null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [comboReady]);
+  }, [benchReady]);
   useEffect(() => () => onComboReady?.(null), []); // eslint-disable-line react-hooks/exhaustive-deps
-  const [comboDirection, setComboDirection] = useState<string | null>(null);
-  const [comboLens, setComboLens] = useState<SelectedLens | null | undefined>(
-    undefined,
-  );
-  const [comboResult, setComboResult] = useState<
-    BigCategory | null | undefined
-  >(undefined);
 
   // Lazy-fetch 유사칩 when the user opens the similar tab with a focused
   // principle and we don't have any recs cached yet. Must stay above the
@@ -355,58 +345,34 @@ export default function BottomBar({
     category?: string,
   ) => {
     setPicked({ kind, text, category });
-    setPickedFacet(null);
-    setComboStage("facets");
-    setComboDirection(null);
-    setComboLens(undefined);
-    setComboResult(undefined);
-    setAxis("direction");
     // 고르자마자 칩을 펼친다(분해). 칩 자체의 작동 원리를 보는 단계라
     // 실행결과 형태는 붙이지 않는다.
     void runDecomposeChip(kind ?? "object", text, topicDirectionId, null, null);
   };
-  const resetCombine = () => {
-    setPicked(null);
-    setPickedFacet(null);
-    setComboStage("facets");
-  };
-  // 조합 설정 — 유저가 고르기 전엔 지금 보고 있던 축·원리의 설정을 그대로
-  // 기본값으로 쓴다(예: 실행결과가 제품이면 제품 유지).
-  const comboDirectionId = comboDirection ?? currentDirection;
-  const comboLensValue = comboLens !== undefined ? comboLens : currentLens;
-  const comboResultValue =
-    comboResult !== undefined ? comboResult : currentResultType;
-  // 조합 대상(주제 쪽 facet): 선택 원리 > 포커스 축의 원리.
-  const topicFacet =
-    !selectedPrinciple && focusedAxis && decomposition?.axisToPrinciple?.[focusedAxis]
-      ? { axis: focusedAxis, principle: decomposition.axisToPrinciple[focusedAxis] }
-      : null;
+  const resetCombine = () => setPicked(null);
   const pickedKind: ChipKind = picked?.kind ?? "object";
   const pickedKey = picked ? `${pickedKind}::${picked.text}` : null;
-  const choosePickedFacet = (f: { axis: string; principle: string }) => {
-    setPickedFacet(f);
-    setComboStage("config");
-    setAxis("direction");
-  };
-  const combineWith = (chipFacet: { axis: string; principle: string } | null) => {
-    if (!picked) return;
-    const dirLabel =
-      customDirections.find((d) => d.id === comboDirectionId)?.label ??
-      kBuiltinDirections.find((d) => d.id === comboDirectionId)?.label ??
-      comboDirectionId;
-    void runCombine({
-      chipKind: picked.kind,
-      chipCategory: picked.category ?? null,
-      chipText: picked.text,
-      chipFacet,
-      topicFacet,
-      lens: comboLensValue ?? null,
-      directionLabel: dirLabel,
-      resultType: comboResultValue ?? null,
-    });
-    resetCombine();
-  };
-  comboRunnerRef.current = pickedFacet ? () => combineWith(pickedFacet) : null;
+  const pickedLabel = picked
+    ? picked.category ?? (picked.kind ? chipKindLabel[picked.kind] : "칩")
+    : "";
+  // 칩 통째로 / 칩의 한 면 — 작업대 조각.
+  const wholeChipPiece = picked
+    ? {
+        id: `chip::${picked.text}`,
+        kind: "chip" as const,
+        label: pickedLabel,
+        name: picked.text,
+        text: "",
+      }
+    : null;
+  const chipFacetPiece = (f: { axis: string; principle: string }) => ({
+    id: `chip::${picked?.text ?? ""}::${f.axis}`,
+    kind: "chip" as const,
+    label: `${picked?.text ?? ""}의 한 면`,
+    name: f.axis,
+    text: f.principle,
+  });
+  const onBench = (id: string) => workbench.some((p) => p.id === id);
 
   const openFullPanel = () => {
     setChipPanelFullScreen(true);
@@ -628,27 +594,22 @@ export default function BottomBar({
   };
 
   const isChipMode = mode === "chip";
-  // 조합 모드에서 칩을 고른 뒤엔 하단이 그 칩의 분해/확장 설정 화면이 된다.
+  // 조합 모드에서 칩을 고르면 위쪽 줄이 그 칩의 펼친 면들이 된다.
   const comboActive = isChipMode && picked !== null;
-  // 하단 탭 줄: 조합 모드(칩 고르기 전)면 도메인/유사칩/검색/히스토리,
-  // 그 외엔 사고방향/렌즈/실행결과. 선택된 탭의 칩들은 위쪽 한 줄에 나열.
-  const showChipTabs = isChipMode && !comboActive;
+  // 하단 탭 줄: 조합 모드면 서랍(도메인/유사칩/검색/히스토리),
+  // 그 외엔 사고방향/렌즈/실행결과/조절기.
+  const showChipTabs = isChipMode;
   const tabs: { key: string; label: string; icon: JSX.Element }[] = showChipTabs
     ? CHIP_SUB_TABS
     : AXES;
-  const activeTab: string = showChipTabs
-    ? chipSubTab
-    : comboActive && comboStage === "facets"
-      ? ""
-      : axis;
+  const activeTab: string = showChipTabs ? chipSubTab : axis;
   const onTabClick = (key: string) => {
     if (showChipTabs) {
       setChipSubTab(key as ChipSubTab);
       if (key !== "library") setChipLibCat(null);
+      resetCombine();
     } else {
       setAxis(key as Axis);
-      // facet을 고른 뒤에만 설정 단계로 갈 수 있다.
-      if (comboActive && pickedFacet) setComboStage("config");
     }
   };
 
@@ -677,18 +638,16 @@ export default function BottomBar({
     </div>
   );
 
-  // 사고방향/렌즈/실행결과 칩 줄 — 일반 모드는 스코프 값에, 조합 설정
-  // 단계는 조합 전용 값에 바인딩.
-  const renderSettingRow = (combo: boolean) => {
+  // 사고방향/렌즈/실행결과/조절기 줄 — 지금 보고 있는 범위의 설정에 바인딩.
+  const renderSettingRow = () => {
     if (axis === "tuner") return <TunerControls pks={tunerPks} />;
     if (axis === "direction") {
-      const method = combo ? "decompose" : isExpand ? "expand" : "decompose";
       return (
         <DirectionChipRow
-          axis={method}
-          currentDirection={combo ? comboDirectionId : currentDirection}
+          axis={isExpand ? "expand" : "decompose"}
+          currentDirection={currentDirection}
           customDirections={customDirections}
-          onChangeDirection={combo ? setComboDirection : onChangeDirection}
+          onChangeDirection={onChangeDirection}
           addCustomDirection={addCustomDirection}
           removeCustomDirection={removeCustomDirection}
           hideLabel
@@ -699,16 +658,14 @@ export default function BottomBar({
     if (axis === "lens") {
       return (
         <FacetLensRow
-          currentLens={combo ? comboLensValue ?? null : currentLens}
-          onChangeLens={combo ? setComboLens : onChangeLens}
+          currentLens={currentLens}
+          onChangeLens={onChangeLens}
           hideLabel
           singleLine
         />
       );
     }
-    return combo
-      ? renderResultRow(comboResultValue ?? null, setComboResult)
-      : renderResultRow(currentResultType, onChangeResultType);
+    return renderResultRow(currentResultType, onChangeResultType);
   };
 
   const BACK_BTN =
@@ -716,34 +673,36 @@ export default function BottomBar({
   const SEG_BASE =
     "shrink-0 rounded-full px-4 py-2 text-[14px] transition-colors md:px-3 md:py-1 md:text-[11px]";
 
-  // 조합 헤더: [‹] [칩] (› 고른 facet) … [조합 중]
+  // 서랍 헤더: [‹] [칩] … [통째로 올리기]
   const renderComboHeader = () => {
-    if (!picked) return null;
-    const busy = combineStatus === "loading";
+    if (!picked || !wholeChipPiece) return null;
+    const wholeOn = onBench(wholeChipPiece.id);
     return (
       <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap">
         <button
           type="button"
-          onClick={() =>
-            comboStage === "config" ? setComboStage("facets") : resetCombine()
-          }
+          onClick={resetCombine}
           className={BACK_BTN}
-          aria-label="이전 단계"
+          aria-label="칩 목록으로"
         >
           ‹
         </button>
         <span className={`${CHIP_BASE} ${CHIP_ACTIVE}`}>{picked.text}</span>
-        {comboStage === "config" && pickedFacet && (
-          <span className="min-w-0 truncate text-[13px] text-text-secondary md:text-[11px]">
-            › {pickedFacet.axis}
-          </span>
-        )}
+        <span className="min-w-0 truncate text-[12px] text-text-muted md:text-[11px]">
+          한 면만 골라 올려요
+        </span>
         <div className="flex-1" />
-        {busy && (
-          <span className="shrink-0 px-2 text-[12px] text-text-muted md:text-[11px]">
-            조합 중…
-          </span>
-        )}
+        <button
+          type="button"
+          onClick={() => toggleWorkbenchPiece(wholeChipPiece)}
+          className={`shrink-0 rounded-full border px-3 py-1.5 text-[12px] md:py-1 md:text-[11px] ${
+            wholeOn
+              ? "border-white bg-white text-black"
+              : "border-white/20 text-text-secondary hover:text-text-primary"
+          }`}
+        >
+          {wholeOn ? "✓ 통째로 올림" : "통째로 올리기 +"}
+        </button>
       </div>
     );
   };
@@ -761,12 +720,15 @@ export default function BottomBar({
     return (
       <div className="flex gap-2 overflow-x-auto pb-1">
         {Object.entries(facets).map(([ax, principle]) => {
-          const on = pickedFacet?.axis === ax;
+          const piece = chipFacetPiece({ axis: ax, principle });
+          const on = onBench(piece.id);
           return (
             <button
               key={ax}
               type="button"
-              onClick={() => choosePickedFacet({ axis: ax, principle })}
+              onClick={() => toggleWorkbenchPiece(piece)}
+              aria-pressed={on}
+              title={on ? "작업대에서 내리기" : "작업대에 올리기"}
               className={`w-[15rem] shrink-0 rounded-lg px-3 py-2 text-left transition-colors ${
                 on ? "bg-white text-black" : "bg-white/[0.08] hover:bg-white/[0.12]"
               }`}
@@ -776,6 +738,7 @@ export default function BottomBar({
                   on ? "text-black" : "text-text-primary"
                 }`}
               >
+                {on ? "✓ " : "+ "}
                 {ax}
               </div>
               <div
@@ -797,13 +760,11 @@ export default function BottomBar({
       {comboActive && renderComboHeader()}
       {/* Content row — 선택된 탭의 칩 나열 */}
       <div className="min-h-[2.5rem] max-h-[12rem] overflow-y-auto">
-        {showChipTabs
-          ? renderChipContent()
-          : comboActive
-            ? comboStage === "facets"
-              ? renderComboFacets()
-              : renderSettingRow(true)
-            : renderSettingRow(false)}
+        {comboActive
+          ? renderComboFacets()
+          : showChipTabs
+            ? renderChipContent()
+            : renderSettingRow()}
       </div>
 
       {/* Tab selector */}

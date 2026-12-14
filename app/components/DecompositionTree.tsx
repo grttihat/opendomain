@@ -15,6 +15,7 @@ import {
   principleKey,
   chipKey,
   type CombinedIdeaRecord,
+  type WorkbenchPiece,
 } from "../state/IdeaContext";
 import {
   DEFAULT_DIRECTION_ID,
@@ -398,6 +399,50 @@ export function chipTagPalette(seed: string) {
 
 // Inline SVG icons used by the 분해 시작 buttons. Kept as helpers so the
 // arrow ↔ spinner swap stays consistent across all four call sites.
+// 카드 오른쪽 아래의 + — 카드를 누르면 지금처럼 선택·분해되고, 이 버튼만
+// 누르면 작업대에 올라간다(다시 누르면 내려온다).
+function WorkbenchAddButton({
+  piece,
+  inverted = false,
+}: {
+  piece: WorkbenchPiece;
+  inverted?: boolean;
+}) {
+  const { workbench, toggleWorkbenchPiece } = useIdea();
+  const on = workbench.some((p) => p.id === piece.id);
+  const full = !on && workbench.length >= 5;
+  const tone = on
+    ? inverted
+      ? "bg-black text-white"
+      : "bg-white text-black"
+    : inverted
+      ? "border border-black/25 text-black/70 hover:bg-black/10"
+      : "border border-white/20 text-text-secondary hover:bg-white/10 hover:text-text-primary";
+  return (
+    <button
+      type="button"
+      disabled={full}
+      onClick={(e) => {
+        e.stopPropagation();
+        toggleWorkbenchPiece(piece);
+      }}
+      aria-label={on ? "작업대에서 내리기" : "작업대에 올리기"}
+      title={full ? "작업대는 5개까지예요" : on ? "작업대에서 내리기" : "작업대에 올리기"}
+      className={`absolute bottom-1.5 right-1.5 flex h-8 items-center justify-center rounded-full text-[12px] font-semibold transition-colors disabled:opacity-30 md:h-6 md:text-[10px] ${
+        on ? "px-2.5" : "w-8 md:w-6"
+      } ${tone}`}
+    >
+      {on ? (
+        "✓ 올림"
+      ) : (
+        <svg viewBox="0 0 24 24" fill="none" className="h-3.5 w-3.5" aria-hidden>
+          <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
 function DecomposeArrowIcon() {
   return (
     <svg viewBox="0 0 24 24" fill="none" className="h-3.5 w-3.5">
@@ -1516,7 +1561,7 @@ function AxisRow({
         >
           <button
             onClick={onToggleAxis}
-            className={`w-full rounded-lg px-3 py-3 text-left transition-colors ${
+            className={`w-full rounded-lg py-3 pl-3 pr-11 text-left transition-colors md:pr-9 ${
               active
                 ? "bg-white/[0.14]"
                 : "bg-white/[0.08] hover:bg-white/[0.11]"
@@ -1539,6 +1584,16 @@ function AxisRow({
           >
             → 메모
           </button>
+          <WorkbenchAddButton
+            piece={{
+              id: `facet::${axis}::축 전체`,
+              kind: "facet",
+              label: "축",
+              name: axis,
+              text: principle,
+              anchor: { axis, name: "축 전체", text: principle },
+            }}
+          />
         </div>
       </div>
 
@@ -2212,7 +2267,7 @@ export function FacetNode({
         <div className="group relative w-full">
           <button
             onClick={handleSelect}
-            className={`w-full rounded-md px-3 py-2 text-left transition-colors ${
+            className={`w-full rounded-md py-2 pl-3 pr-11 text-left transition-colors md:pr-9 ${
               isBlocker
                 ? "ring-2 ring-amber-400/70 ring-offset-2 ring-offset-black"
                 : ""
@@ -2279,6 +2334,17 @@ export function FacetNode({
           >
             → 메모
           </button>
+          <WorkbenchAddButton
+            inverted={isSel}
+            piece={{
+              id: `facet::${rootAxis}::${pathName}`,
+              kind: "facet",
+              label: "원리",
+              name: facetName,
+              text: facetText,
+              anchor: { axis: rootAxis, name: pathName, text: facetText },
+            }}
+          />
         </div>
       </div>
 
@@ -2356,6 +2422,66 @@ export function FacetNode({
   );
 }
 
+// 작업대에서 붙인 결과의 재료 목록. 재료 하나를 빼면 나머지로 다시 붙이고,
+// "작업대로"는 이 재료를 작업대에 다시 올린다.
+function RecipeRow({
+  recipe,
+  opts,
+  busy,
+}: {
+  recipe: WorkbenchPiece[];
+  opts?: CombinedIdeaRecord["recipeOpts"];
+  busy: boolean;
+}) {
+  const { runWorkbenchCombine, workbench, toggleWorkbenchPiece } = useIdea();
+  const canDrop = recipe.length > 2 && !busy;
+  const loadToBench = () => {
+    for (const p of recipe) {
+      if (!workbench.some((w) => w.id === p.id)) toggleWorkbenchPiece(p);
+    }
+  };
+  return (
+    <div className="flex w-[calc(100vw-1.5rem)] flex-wrap items-center gap-1 md:w-auto md:max-w-[560px] md:pl-8">
+      <span className="text-[11px] text-text-muted md:text-[10px]">재료</span>
+      {recipe.map((p, i) => (
+        <Fragment key={p.id}>
+          {i > 0 && (
+            <span aria-hidden className="text-[11px] text-text-muted">+</span>
+          )}
+          <span className="inline-flex items-center gap-0.5 rounded-full bg-white/[0.08] py-0.5 pl-2.5 pr-1 text-[12px] text-text-primary md:text-[10px]">
+            <span className="max-w-[140px] truncate" title={`${p.label} · ${p.name}`}>
+              {p.name}
+            </span>
+            {canDrop && (
+              <button
+                type="button"
+                onClick={() =>
+                  void runWorkbenchCombine(
+                    recipe.filter((x) => x.id !== p.id),
+                    opts,
+                  )
+                }
+                title="이 재료를 빼고 다시 붙이기"
+                aria-label={`${p.name} 빼고 다시 붙이기`}
+                className="rounded-full px-1 text-text-muted hover:bg-white/10 hover:text-text-primary"
+              >
+                ×
+              </button>
+            )}
+          </span>
+        </Fragment>
+      ))}
+      <button
+        type="button"
+        onClick={loadToBench}
+        className="rounded-full px-2 py-0.5 text-[11px] text-text-secondary hover:bg-white/10 hover:text-text-primary md:text-[10px]"
+      >
+        작업대로
+      </button>
+    </div>
+  );
+}
+
 type CombinedIdeasBoardSectionProps = {
   combinedIdeas: CombinedIdeaRecord[];
   combineStatus: "idle" | "loading" | "error";
@@ -2425,6 +2551,39 @@ export function CombinedIdeasBoardSection({
 
       {groups.map(([chipLabel, ideas]) => {
         const pal = chipTagPalette(chipLabel);
+        const recipe = ideas[0]?.recipe;
+        if (recipe && recipe.length > 0) {
+          return (
+            <div key={chipLabel} className="flex flex-col gap-1">
+              <RecipeRow
+                recipe={recipe}
+                opts={ideas[0].recipeOpts}
+                busy={combineStatus === "loading"}
+              />
+              <div className="relative flex items-start md:pl-8">
+                <ul className="flex flex-col gap-1">
+                  {ideas.map((idea) => (
+                    <li
+                      key={idea.id}
+                      ref={(el) => {
+                        if (el) itemRefs.current.set(idea.id, el);
+                        else itemRefs.current.delete(idea.id);
+                      }}
+                      className="flex items-start"
+                    >
+                      <FacetNode
+                        rootAxis={parentAxis}
+                        pathName={idea.title}
+                        facetName={idea.title}
+                        facetText={idea.summary}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          );
+        }
         return (
           <div key={chipLabel} className="flex flex-col gap-1">
             <div className="flex items-center gap-1 md:pl-8">

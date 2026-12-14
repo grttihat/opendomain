@@ -65,6 +65,26 @@ export type CombinedIdeaRecord = CombinedIdea & {
   chipLabel: string;
   topicAxis: string | null;
   topicName: string | null;
+  // 작업대에서 붙인 결과면 그 재료와 붙인 방식 — 재료 하나를 빼고 다시
+  // 붙일 때 쓴다.
+  recipe?: WorkbenchPiece[];
+  recipeOpts?: WorkbenchCombineOpts;
+};
+
+// 작업대 조각 — 보드의 카드(축·원리·조합 결과)나 서랍의 칩(또는 칩의 한 면).
+// anchor가 있는 조각은 보드 위 위치가 있어서, 붙인 결과가 그 카드 옆에 달린다.
+export type WorkbenchPiece = {
+  id: string;
+  kind: "facet" | "chip";
+  label: string;
+  name: string;
+  text: string;
+  anchor?: { axis: string; name: string; text: string } | null;
+};
+
+export type WorkbenchCombineOpts = {
+  directionLabel?: string | null;
+  resultType?: BigCategory | null;
 };
 
 export type InputMode = "topic" | "memo";
@@ -394,6 +414,17 @@ type Ctx = {
   apiHeaders: () => Record<string, string>;
   runCombine: (input: CombineInput) => Promise<void>;
   clearCombined: () => void;
+
+  workbench: WorkbenchPiece[];
+  toggleWorkbenchPiece: (p: WorkbenchPiece) => void;
+  removeWorkbenchPiece: (id: string) => void;
+  clearWorkbench: () => void;
+  workbenchOpts: WorkbenchCombineOpts;
+  setWorkbenchOpts: (o: WorkbenchCombineOpts) => void;
+  runWorkbenchCombine: (
+    pieces?: WorkbenchPiece[],
+    opts?: WorkbenchCombineOpts,
+  ) => Promise<void>;
 
   inputMode: InputMode;
   setInputMode: (m: InputMode) => void;
@@ -2689,6 +2720,120 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
     [decomposition, pendingTopic, selectedPrinciple, pushActivity, selectedLens, principleCustomContext],
   );
 
+  // ── 작업대 ─────────────────────────────────────────────────────────
+  const [workbench, setWorkbench] = useState<WorkbenchPiece[]>([]);
+  const [workbenchOpts, setWorkbenchOpts] = useState<WorkbenchCombineOpts>({});
+  const toggleWorkbenchPiece = useCallback((p: WorkbenchPiece) => {
+    setWorkbench((prev) =>
+      prev.some((x) => x.id === p.id)
+        ? prev.filter((x) => x.id !== p.id)
+        : prev.length >= 5
+          ? prev
+          : [...prev, p],
+    );
+  }, []);
+  const removeWorkbenchPiece = useCallback((id: string) => {
+    setWorkbench((prev) => prev.filter((x) => x.id !== id));
+  }, []);
+  const clearWorkbench = useCallback(() => setWorkbench([]), []);
+
+  const runWorkbenchCombine = useCallback(
+    async (piecesArg?: WorkbenchPiece[], optsArg?: WorkbenchCombineOpts) => {
+      const pieces = piecesArg ?? workbench;
+      const opts = optsArg ?? workbenchOpts;
+      const topicText = decomposition?.topicText ?? pendingTopic ?? "";
+      if (!topicText || pieces.length < 2) return;
+      // 결과는 보드 위 첫 조각 옆에 달린다. 보드 조각이 없으면 지금 고른 카드.
+      const anchor =
+        pieces.find((p) => p.anchor)?.anchor ??
+        (selectedPrinciple
+          ? {
+              axis: selectedPrinciple.axis,
+              name: selectedPrinciple.name,
+              text: selectedPrinciple.text,
+            }
+          : null);
+      if (!anchor) {
+        setError("보드의 카드를 하나 이상 작업대에 올려 주세요.");
+        return;
+      }
+      // 결과가 보이도록 그 카드(와 속한 축)를 펼친다.
+      setSelectedAxes((prev) =>
+        prev.has(anchor.axis) ? prev : new Set(prev).add(anchor.axis),
+      );
+      if (anchor.name !== "축 전체") {
+        markPrincipleExpanded(principleKey(anchor.axis, anchor.name));
+      }
+      setSelectedPrinciple({ ...anchor });
+
+      const label = pieces.map((p) => p.name).join(" + ");
+      setCombineStatus("loading");
+      try {
+        const res = await fetch(apiPath("/api/combine"), {
+          method: "POST",
+          headers: apiHeaders(),
+          body: JSON.stringify({
+            topicText,
+            pieces: pieces.map((p) => ({
+              label: p.label,
+              name: p.name,
+              text: p.text,
+            })),
+            lens: null,
+            directionLabel: opts.directionLabel ?? null,
+            resultType: opts.resultType ?? null,
+            userContext: scopedUserContext(
+              principleCustomContext,
+              topicText,
+              principleKey(anchor.axis, anchor.name),
+            ),
+          }),
+        });
+        const data = (await res.json()) as {
+          ideas?: CombinedIdea[];
+          error?: string;
+        };
+        const rawIdeas = data.ideas ?? [];
+        if (!res.ok || rawIdeas.length === 0) {
+          throw new Error(data.error ?? `Request failed: ${res.status}`);
+        }
+        const now = Date.now();
+        const recs: CombinedIdeaRecord[] = rawIdeas.map((idea, i) => ({
+          ...idea,
+          id: `${now}-${i}-${Math.random().toString(36).slice(2, 8)}`,
+          createdAt: now + i,
+          chipText: label,
+          chipLabel: label,
+          topicAxis: anchor.axis,
+          topicName: anchor.name,
+          recipe: pieces,
+          recipeOpts: opts,
+        }));
+        setCombinedIdeas((prev) => [...recs, ...prev]);
+        setCombineStatus("idle");
+        pushActivity({
+          kind: "combine",
+          title: recs[0].title || label,
+          subtitle: label,
+          payload: { kind: "combine", combinedIdeaId: recs[0].id },
+        });
+      } catch (err) {
+        setCombineStatus("error");
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [
+      workbench,
+      workbenchOpts,
+      decomposition,
+      pendingTopic,
+      selectedPrinciple,
+      markPrincipleExpanded,
+      principleCustomContext,
+      pushActivity,
+    ],
+  );
+
   const memoAsChip = useCallback(
     async (memoId: string) => {
       const memo = memos.find((m) => m.id === memoId);
@@ -2828,6 +2973,13 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
       apiHeaders,
       runCombine,
       clearCombined,
+      workbench,
+      toggleWorkbenchPiece,
+      removeWorkbenchPiece,
+      clearWorkbench,
+      workbenchOpts,
+      setWorkbenchOpts,
+      runWorkbenchCombine,
       inputMode,
       setInputMode,
       memos,
@@ -3019,6 +3171,13 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
       apiHeaders,
       runCombine,
       clearCombined,
+      workbench,
+      toggleWorkbenchPiece,
+      removeWorkbenchPiece,
+      clearWorkbench,
+      workbenchOpts,
+      setWorkbenchOpts,
+      runWorkbenchCombine,
       inputMode,
       memos,
       addMemo,

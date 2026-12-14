@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import InputBar from "./components/InputBar";
 import TopBar, { type TopMode } from "./components/TopBar";
 import BottomBar from "./components/BottomBar";
+import WorkbenchBar from "./components/WorkbenchBar";
 import DebugErrorBoundary from "./components/DebugErrorBoundary";
 import DecompositionTree, {
   FacetJourneyHeader,
@@ -96,8 +97,10 @@ function PageInner() {
   useEffect(() => {
     setControllersCollapsed(false);
   }, [focusKey]);
+  // 조합(작업대 서랍)은 카드를 고르지 않아도 열 수 있다.
   const showTopicControllers =
-    isFreshTopicHome || (hasFacetFocus && !controllersCollapsed);
+    isFreshTopicHome ||
+    ((hasFacetFocus || homeMode === "chip") && !controllersCollapsed);
   // 하단 컨트롤러가 넘겨준 조합 실행 함수(칩 facet·설정을 다 고른 상태).
   const [comboRun, setComboRun] = useState<(() => void) | null>(null);
   const canGoBack = inputMode === "memo" && !memoListMode;
@@ -288,6 +291,19 @@ function PageInner() {
                 )}
                 <div className="flex-1 min-h-0 overflow-auto">
                   <DecompositionTree />
+                </div>
+                {/* 작업대 — 조각이 있거나 조합 모드면 컨트롤러가 접혀도 남는다. */}
+                <div className="shrink-0 pb-2">
+                  <WorkbenchBar
+                    mode={homeMode}
+                    onOpenDrawer={() => {
+                      setHomeMode("chip");
+                      setControllersCollapsed(false);
+                    }}
+                    onRun={() => {
+                      if (homeMode === "chip") setHomeMode(null);
+                    }}
+                  />
                 </div>
                 {/* 펼칠 때는 상단 컨트롤러가 먼저, 하단은 조금 뒤에 열린다. */}
                 <div
