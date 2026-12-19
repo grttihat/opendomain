@@ -38,6 +38,7 @@ import MemoStack from "./MemoStack";
 import PendingTopicCard from "./PendingTopicCard";
 import WrightVerifyCard from "./WrightVerifyCard";
 import ChipifyCard from "./ChipifyCard";
+import CardController, { ro } from "./CardController";
 import MemoFolderList from "./MemoFolderList";
 
 // Shared controller container — layout only. The visible panel background
@@ -401,7 +402,36 @@ export function chipTagPalette(seed: string) {
 // arrow ↔ spinner swap stays consistent across all four call sites.
 // 카드 오른쪽 아래의 + — 카드를 누르면 지금처럼 선택·분해되고, 이 버튼만
 // 누르면 작업대에 올라간다(다시 누르면 내려온다).
-function WorkbenchAddButton({
+// 쪼갠 결과 위 한 줄 — "질문 · 철학 렌즈로 쪼갠 결과".
+function genCaption(
+  dirLabel: string,
+  lens: SelectedLens | null,
+  resultType: BigCategory | null,
+): string {
+  const parts = [dirLabel];
+  if (lens) parts.push(`${lens.scholar ? `${lens.discipline}(${lens.scholar})` : lens.discipline} 렌즈`);
+  if (resultType) parts.push(resultType);
+  const last = parts[parts.length - 1];
+  const tail = resultType ? "쪼갠 아이디어" : "쪼갠 결과";
+  return `${parts.join(" · ")}${ro(last)} ${tail}`;
+}
+
+// 작업대에 올라간 카드에 붙는 작은 표시.
+function BenchBadge({ id, inverted = false }: { id: string; inverted?: boolean }) {
+  const { workbench } = useIdea();
+  if (!workbench.some((p) => p.id === id)) return null;
+  return (
+    <span
+      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] md:text-[10px] ${
+        inverted ? "bg-black/10 text-black/70" : "bg-white/[0.12] text-text-secondary"
+      }`}
+    >
+      작업대
+    </span>
+  );
+}
+
+export function WorkbenchAddButton({
   piece,
   inverted = false,
 }: {
@@ -765,7 +795,8 @@ export default function DecompositionTree() {
           )}
         </div>
       </div>
-      <MobileDecomposeFab
+      {/* 분해·증명 버튼은 고른 카드 아래 컨트롤러로 옮겨서 떠 있는 버튼은 끈다. */}
+      {false && <MobileDecomposeFab
         multiMode={multiMode}
         controlsExpanded={controlsExpanded}
         selectedPrinciple={selectedPrinciple}
@@ -790,7 +821,7 @@ export default function DecompositionTree() {
         runDecomposeSubFacet={runDecomposeSubFacet}
         runDecomposeMultiAxis={runDecomposeMultiAxis}
         runVerifyFacet={runVerifyFacet}
-      />
+      />}
     </div>
   );
 }
@@ -1557,43 +1588,39 @@ function AxisRow({
       <div className="flex shrink-0 snap-center flex-col gap-2 w-[max(24vw,260px)] max-md:w-[calc(100vw-1.5rem)]">
         <div
           ref={(el) => registerCardRef?.(axis, el)}
-          className="group relative w-full"
+          className={`relative w-full rounded-[14px] border transition-colors ${
+            isAxisSelected
+              ? "border-white/60 bg-[#1a1a1a]"
+              : active
+                ? "border-white/15 bg-white/[0.10]"
+                : "border-white/[0.06] bg-white/[0.07] hover:bg-white/[0.10]"
+          }`}
         >
           <button
             onClick={onToggleAxis}
-            className={`w-full rounded-lg py-3 pl-3 pr-11 text-left transition-colors md:pr-9 ${
-              active
-                ? "bg-white/[0.14]"
-                : "bg-white/[0.08] hover:bg-white/[0.11]"
-            }`}
+            className="w-full py-3 pl-3.5 pr-3.5 text-left"
           >
-            <div className="text-[15px] font-semibold text-text-primary md:text-[12px]">
-              {axis}
+            <div className="flex items-start gap-2">
+              <div className="min-w-0 flex-1 text-[15px] font-semibold text-text-primary md:text-[12px]">
+                {axis}
+              </div>
+              <BenchBadge id={`facet::${axis}::축 전체`} />
             </div>
             <div className="mt-1 text-[13px] leading-5 text-text-secondary md:text-[11px] md:leading-4">
               {principle}
             </div>
           </button>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              addMemo(`${axis} — ${principle}`);
-            }}
-            title="이 축을 메모로 보내기"
-            className="absolute right-1 top-1 rounded bg-white/[0.08] px-1.5 py-0.5 text-[9px] text-text-secondary opacity-0 transition-opacity hover:bg-white/[0.18] hover:text-text-primary group-hover:opacity-100 focus:opacity-100"
-          >
-            → 메모
-          </button>
-          <WorkbenchAddButton
-            piece={{
-              id: `facet::${axis}::축 전체`,
-              kind: "facet",
-              label: "축",
-              name: axis,
-              text: principle,
-              anchor: { axis, name: "축 전체", text: principle },
-            }}
-          />
+          {isAxisSelected && (
+            <div className="border-t border-white/10 px-3 pb-3 pt-3">
+              <CardController
+                axis={axis}
+                name="축 전체"
+                text={principle}
+                title={axis}
+                pieceLabel="축"
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -1613,17 +1640,15 @@ function AxisRow({
             return (
               <div key={g.key} className="flex flex-col gap-1">
                 <div className="flex items-center gap-1 md:pl-8">
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${pal.border} ${pal.bg} ${pal.text}`}
-                  >
-                    {dirLabel} · {lensLabel(g.lens)} · {rtLabel}
+                  <span className="text-[12px] text-text-muted md:text-[11px]">
+                    {genCaption(dirLabel, g.lens, g.resultType)}
                   </span>
                   {onRemoveGeneration && (
                     <button
                       onClick={() => onRemoveGeneration(g.key)}
-                      title="이 생성 삭제"
-                      aria-label="생성 삭제"
-                      className={`rounded-full border px-1.5 text-[10px] hover:brightness-125 ${pal.border} ${pal.bg} ${pal.text}`}
+                      title="이 결과 지우기"
+                      aria-label="결과 지우기"
+                      className="rounded-full px-1.5 text-[12px] text-text-muted hover:text-text-primary"
                     >
                       ×
                     </button>
@@ -2264,87 +2289,52 @@ export function FacetNode({
   return (
     <div className="flex items-start gap-3">
       <div className="flex shrink-0 snap-center flex-col gap-2 w-[max(24vw,260px)] max-md:w-[calc(100vw-1.5rem)]">
-        <div className="group relative w-full">
+        <div
+          className={`relative w-full rounded-[14px] border transition-colors ${
+            isSel
+              ? "border-white/60 bg-[#1a1a1a]"
+              : isBlocker
+                ? "border-amber-400/60 bg-amber-500/10"
+                : "border-white/[0.06] bg-white/[0.07] hover:bg-white/[0.10]"
+          }`}
+        >
           <button
             onClick={handleSelect}
-            className={`w-full rounded-md py-2 pl-3 pr-11 text-left transition-colors md:pr-9 ${
-              isBlocker
-                ? "ring-2 ring-amber-400/70 ring-offset-2 ring-offset-black"
-                : ""
-            } ${
-              isSel
-                ? "bg-white text-black"
-                : isBlocker
-                  ? "bg-amber-500/15 hover:bg-amber-500/25"
-                  : "bg-white/[0.08] hover:bg-white/[0.11]"
-            }`}
+            className="w-full py-2.5 pl-3.5 pr-3.5 text-left"
           >
-            <div
-              className={`text-[14px] font-semibold md:text-[11px] ${
-                isSel
-                  ? "text-black"
-                  : isBlocker
-                    ? "text-amber-100"
-                    : "text-text-primary"
-              }`}
-            >
-              {facetName}
+            <div className="flex items-start gap-2">
+              <div
+                className={`min-w-0 flex-1 text-[14px] font-semibold md:text-[11px] ${
+                  isBlocker ? "text-amber-100" : "text-text-primary"
+                }`}
+              >
+                {facetName}
+              </div>
+              <BenchBadge id={`facet::${rootAxis}::${pathName}`} />
             </div>
             <div
-              className={`text-[13px] leading-5 md:text-[11px] md:leading-4 ${
-                isSel
-                  ? "text-black/70"
-                  : isBlocker
-                    ? "text-amber-100/80"
-                    : "text-text-secondary"
+              className={`mt-0.5 text-[13px] leading-5 md:text-[11px] md:leading-4 ${
+                isSel ? "text-[#c8c8c8]" : isBlocker ? "text-amber-100/80" : "text-text-secondary"
               }`}
             >
               {facetText}
             </div>
           </button>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleBlockerPrinciple(pk);
-            }}
-            title={
-              isBlocker
-                ? "블로커 해제 (실현을 막는 원리 표시 해제)"
-                : "이 원리가 실현의 블로커인지 표시"
-            }
-            className={`absolute left-1 top-1 rounded px-1.5 py-0.5 text-[9px] transition-opacity ${
-              isBlocker
-                ? "bg-amber-500/40 text-amber-50"
-                : "bg-white/[0.08] text-text-secondary opacity-0 hover:bg-white/[0.18] hover:text-text-primary group-hover:opacity-100 focus:opacity-100"
-            }`}
-          >
-            ⚠
-          </button>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              addMemo(`${facetName} — ${facetText}`);
-            }}
-            title="이 원리를 메모로 보내기"
-            className={`absolute right-1 top-1 rounded px-1.5 py-0.5 text-[9px] opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100 ${
-              isSel
-                ? "bg-black/20 text-black/70 hover:bg-black/30"
-                : "bg-white/[0.08] text-text-secondary hover:bg-white/[0.18] hover:text-text-primary"
-            }`}
-          >
-            → 메모
-          </button>
-          <WorkbenchAddButton
-            inverted={isSel}
-            piece={{
-              id: `facet::${rootAxis}::${pathName}`,
-              kind: "facet",
-              label: "원리",
-              name: facetName,
-              text: facetText,
-              anchor: { axis: rootAxis, name: pathName, text: facetText },
-            }}
-          />
+          {isSel && (
+            <div className="border-t border-white/10 px-3 pb-3 pt-3">
+              <CardController
+                axis={rootAxis}
+                name={pathName}
+                text={facetText}
+                title={facetName}
+                pieceLabel={
+                  combinedIdeas.some((c) => c.title === pathName)
+                    ? "붙인 결과"
+                    : `${pathSegments.length + 1}단계`
+                }
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -2363,16 +2353,14 @@ export function FacetNode({
             const pal = chipTagPalette(d.key);
             return (
               <div key={d.key} className="flex flex-col gap-1">
-                <span
-                  className={`inline-flex w-fit items-center rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${pal.border} ${pal.bg} ${pal.text}`}
-                >
-                  {directionLabel} · {lensLabel(d.lens)} · {resultLabel}
+                <span className="text-[12px] text-text-muted md:text-[11px]">
+                  {genCaption(directionLabel, d.lens, d.resultType)}
                 </span>
                 {st === "loading" && (
-                  <div className="text-[10px] text-text-muted">파생 중…</div>
+                  <div className="text-[12px] text-text-muted">쪼개는 중…</div>
                 )}
                 {st === "error" && (
-                  <div className="text-[10px] text-red-400">파생 실패</div>
+                  <div className="text-[12px] text-red-400">쪼개기 실패</div>
                 )}
                 <div className="flex flex-col gap-1">
                   {Object.entries(d.subFacets).map(([subName, subText]) => (
@@ -2441,42 +2429,45 @@ function RecipeRow({
     }
   };
   return (
-    <div className="flex w-[calc(100vw-1.5rem)] flex-wrap items-center gap-1 md:w-auto md:max-w-[560px] md:pl-8">
-      <span className="text-[11px] text-text-muted md:text-[10px]">재료</span>
-      {recipe.map((p, i) => (
-        <Fragment key={p.id}>
-          {i > 0 && (
-            <span aria-hidden className="text-[11px] text-text-muted">+</span>
-          )}
-          <span className="inline-flex items-center gap-0.5 rounded-full bg-white/[0.08] py-0.5 pl-2.5 pr-1 text-[12px] text-text-primary md:text-[10px]">
-            <span className="max-w-[140px] truncate" title={`${p.label} · ${p.name}`}>
-              {p.name}
-            </span>
-            {canDrop && (
-              <button
-                type="button"
-                onClick={() =>
-                  void runWorkbenchCombine(
-                    recipe.filter((x) => x.id !== p.id),
-                    opts,
-                  )
-                }
-                title="이 재료를 빼고 다시 붙이기"
-                aria-label={`${p.name} 빼고 다시 붙이기`}
-                className="rounded-full px-1 text-text-muted hover:bg-white/10 hover:text-text-primary"
-              >
-                ×
-              </button>
+    <div className="flex w-[calc(100vw-1.5rem)] items-center gap-2 rounded-xl bg-[#0c0c0c] py-2 pl-3 pr-2 md:ml-8 md:w-[max(24vw,260px)]">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-[12.5px] text-text-secondary md:text-[11px]">
+        <span className="text-text-muted">재료</span>
+        {recipe.map((p, i) => (
+          <Fragment key={p.id}>
+            {i > 0 && (
+              <span aria-hidden className="text-text-muted">+</span>
             )}
-          </span>
-        </Fragment>
-      ))}
+            <span className="inline-flex items-center">
+              <span className="max-w-[150px] truncate" title={`${p.label} · ${p.name}`}>
+                {p.name}
+              </span>
+              {canDrop && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runWorkbenchCombine(
+                      recipe.filter((x) => x.id !== p.id),
+                      opts,
+                    )
+                  }
+                  title="이 재료를 빼고 다시 붙이기"
+                  aria-label={`${p.name} 빼고 다시 붙이기`}
+                  className="rounded-full px-1 text-text-muted hover:text-text-primary"
+                >
+                  ×
+                </button>
+              )}
+            </span>
+          </Fragment>
+        ))}
+      </div>
       <button
         type="button"
         onClick={loadToBench}
-        className="rounded-full px-2 py-0.5 text-[11px] text-text-secondary hover:bg-white/10 hover:text-text-primary md:text-[10px]"
+        title="이 재료들을 작업대에 다시 올려 바꿔 붙이기"
+        className="h-[30px] shrink-0 rounded-full border border-white/20 px-2.5 text-[12px] text-text-secondary hover:text-text-primary md:h-6 md:text-[10.5px]"
       >
-        작업대로
+        바꾸기
       </button>
     </div>
   );
@@ -2545,7 +2536,7 @@ export function CombinedIdeasBoardSection({
     >
       {combineStatus === "loading" && combinedIdeas.length === 0 && (
         <div className="md:pl-8">
-          <p className="text-[11px] text-text-muted">아이디어 생성 중...</p>
+          <p className="text-[12px] text-text-muted">붙이는 중…</p>
         </div>
       )}
 
@@ -2560,6 +2551,9 @@ export function CombinedIdeasBoardSection({
                 opts={ideas[0].recipeOpts}
                 busy={combineStatus === "loading"}
               />
+              <span className="mt-1 text-[12px] text-text-muted md:pl-8 md:text-[11px]">
+                붙여서 나온 카드 {ideas.length} · 쪼갠 카드와 똑같이 다뤄요
+              </span>
               <div className="relative flex items-start md:pl-8">
                 <ul className="flex flex-col gap-1">
                   {ideas.map((idea) => (

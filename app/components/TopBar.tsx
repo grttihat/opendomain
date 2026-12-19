@@ -3,9 +3,26 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { principleKey, useIdea } from "../state/IdeaContext";
 import { kBaseConditionPk, parseCondition } from "@/lib/tuner";
-import { kTunerTone, TunerIcon } from "./TunerControls";
+import TunerControls, { kTunerTone, TunerIcon } from "./TunerControls";
+import { useBenchUi } from "../state/BoardNav";
 
 export type TopMode = "decompose" | "expand" | "verify" | "chip" | "memo";
+
+type EntryKind = "decompose" | "combine" | "verify";
+
+// 글 모양으로 셋 중 하나를 추천한다(AI 호출 없음).
+//   "A랑 B" 같이 둘을 잇는 말 → 조합
+//   만들 것·구체 아이디어 → 증명
+//   고민·질문 → 분해
+function recommendEntry(text: string): EntryKind {
+  const t = text.trim().replace(/결과|효과|과정|과거|사과/g, "");
+  if (!t) return "decompose";
+  if (/(랑|이랑|하고|와|과)\s+\S|\+|섞|합치|결합|조합/.test(t)) return "combine";
+  const asks = /(\?|뭘까|무엇|왜|어떻게|일까|인가|할까|싶다|싶어|귀찮|불편|힘들)/.test(t);
+  if (!asks && /(앱|서비스|제품|기계|장치|플랫폼|시스템|만들|구독|키트|도구)/.test(t))
+    return "verify";
+  return "decompose";
+}
 
 const MODES: { key: TopMode; label: string; icon: JSX.Element }[] = [
   {
@@ -100,7 +117,43 @@ export default function TopBar({
     topicDirectionId,
     topicResultType,
     addMemo,
+    setPrincipleControllerMode,
+    toggleWorkbenchPiece,
+    workbench,
   } = useIdea();
+  const { openDrawer } = useBenchUi();
+  // 입력창의 분해·조합·증명 — 주제를 먼저 세운 뒤(pendingTopic) 이어서 실행한다.
+  const [entryAction, setEntryAction] = useState<{
+    kind: EntryKind;
+    text: string;
+  } | null>(null);
+  const [tunerOpen, setTunerOpen] = useState(false);
+  useEffect(() => {
+    if (!entryAction || pendingTopic !== entryAction.text) return;
+    const { kind, text } = entryAction;
+    setEntryAction(null);
+    if (kind === "decompose") {
+      void commitPending(topicPurposeId, "decompose");
+    } else if (kind === "verify") {
+      setTopicMode("verify");
+      setPrincipleControllerMode(`주제::${text}`, "verify");
+      void runVerifyFacet("주제", text, text, null);
+    } else {
+      const id = `idea::${text}`;
+      if (!workbench.some((p) => p.id === id)) {
+        toggleWorkbenchPiece({
+          id,
+          kind: "chip",
+          label: "내 생각",
+          name: text,
+          text,
+          anchor: { axis: "주제", name: text, text },
+        });
+      }
+      openDrawer();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entryAction, pendingTopic]);
 
   // Scope hierarchy (가장 세분화 우선):
   //   selectedPrinciple → principle pk
@@ -188,6 +241,11 @@ export default function TopBar({
   // 똑같이 현재 모드를 실행한다(스테이징 직후 Enter로 바로 분해).
   const handleEnter = () => {
     const t = draft.trim();
+    if (!hasTopic && (t || topicText.trim())) {
+      // 주제 입력 중 Enter = 추천된 버튼을 누른 것과 같다.
+      runEntry(recommended);
+      return;
+    }
     if (t) {
       if (hasTopic && !(mode === "chip" && comboRun)) addCondition(t);
       else submit();
@@ -221,6 +279,10 @@ export default function TopBar({
 
   const submit = () => {
     if (busy) return;
+    if (!hasTopic) {
+      runEntry(recommended);
+      return;
+    }
     if (hasTopic && mode !== "memo" && draft.trim()) {
       addCondition(draft);
       setQueuedRun(true);
@@ -331,6 +393,35 @@ export default function TopBar({
     }
     inputRef.current?.blur();
   };
+
+  // 주제가 아직 없을 때 입력창 아래 버튼들 — 누르는 즉시 그 글로 실행된다.
+  const entryText = (draft || topicText).trim();
+  const recommended = recommendEntry(entryText);
+  const runEntry = (kind: EntryKind) => {
+    const t = entryText;
+    if (!t || busy) return;
+    setTopicText(t);
+    setDraft("");
+    setEntryAction({ kind, text: t });
+    void runDecompose();
+    inputRef.current?.blur();
+  };
+  const saveEntryMemo = () => {
+    const t = entryText;
+    if (!t) return;
+    addMemo(t);
+    setDraft("");
+    setTopicText("");
+    inputRef.current?.blur();
+  };
+  // 조절기 조건이 붙는 범위 — 하단 컨트롤러에 있던 것과 같다.
+  const tunerPks = Array.from(
+    new Set(
+      [kBaseConditionPk, topicPk, effectivePk].filter(
+        (k): k is string => !!k,
+      ),
+    ),
+  );
 
   const inputValue = hasTopic ? draft : draft || topicText;
   // 입력 높이를 글 길이에 맞춘다(최대 max-h-40, 넘치면 안에서 스크롤).
@@ -496,49 +587,61 @@ export default function TopBar({
         </form>
       </div>
 
-      <div
-        className={`overflow-hidden transition-all duration-200 ease-out ${
-          showModes
-            ? "max-h-24 opacity-100"
-            : "max-h-0 opacity-0 pointer-events-none"
-        }`}
-      >
-      <div className="flex gap-1 pt-2">
-        {MODES.map((m) => {
-          const active = mode === m.key;
-          // 메모 버튼은 저장할 축/주제가 있어야 활성. 홈(아무것도 없음)에서는
-          // 비활성 — 유저가 "뭘 저장할지" 모호해지는 걸 방지한다.
-          const disabled =
-            (m.key === "memo" && !activeTopic) || (m.key === "verify" && !rootTopic);
-          return (
-            <button
-              key={m.key}
-              type="button"
-              disabled={disabled}
-              onClick={() => {
-                if (disabled) return;
-                // 증명은 모드로 머물지 않고 누르는 즉시 실행된다.
-                if (m.key === "verify") {
-                  runVerifyNow();
-                  return;
-                }
-                onModeChange(active ? null : m.key);
-              }}
-              className={`flex flex-1 flex-col items-center gap-1 rounded-full py-1.5 text-[11px] transition-colors ${
-                active
-                  ? "bg-white/[0.12] text-text-primary"
-                  : disabled
-                    ? "text-text-muted/40"
-                    : "text-text-muted hover:text-text-primary"
-              }`}
-            >
-              {m.icon}
-              <span>{m.label}</span>
-            </button>
-          );
-        })}
-      </div>
-      </div>
+      {!rootTopic ? (
+        // 입력창 아래: 왼쪽 "메모로 저장", 오른쪽 분해·조합·증명. 글 모양으로
+        // 고른 추천 하나만 흰색이다.
+        <div className="mt-3 flex items-center gap-1.5 border-t border-white/10 pt-3">
+          <button
+            type="button"
+            onClick={saveEntryMemo}
+            disabled={!entryText}
+            className="h-10 shrink-0 px-1 text-[14px] text-text-muted hover:text-text-primary disabled:opacity-40 md:h-8 md:text-[12px]"
+          >
+            메모로 저장
+          </button>
+          <span className="flex-1" />
+          {(
+            [
+              ["decompose", "분해"],
+              ["combine", "조합"],
+              ["verify", "증명"],
+            ] as Array<[EntryKind, string]>
+          ).map(([k, label]) => {
+            const on = k === recommended;
+            return (
+              <button
+                key={k}
+                type="button"
+                disabled={!entryText || busy}
+                onClick={() => runEntry(k)}
+                className={`h-10 shrink-0 rounded-full px-4 text-[14px] transition-colors disabled:opacity-40 md:h-8 md:px-3 md:text-[12px] ${
+                  on
+                    ? "bg-white font-bold text-black"
+                    : "border border-white/20 font-medium text-text-primary hover:bg-white/[0.06]"
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="flex flex-col pt-2">
+          <button
+            type="button"
+            onClick={() => setTunerOpen((v) => !v)}
+            aria-expanded={tunerOpen}
+            className="self-start px-2 py-1 text-[12px] text-text-muted hover:text-text-primary md:text-[11px]"
+          >
+            {tunerOpen ? "조절기 닫기" : "조절기 · 대상·상황·제약·관점 더하기"}
+          </button>
+          {tunerOpen && (
+            <div className="px-1 pb-1 pt-1">
+              <TunerControls pks={tunerPks} />
+            </div>
+          )}
+        </div>
+      )}
     </div>
     </div>
   );

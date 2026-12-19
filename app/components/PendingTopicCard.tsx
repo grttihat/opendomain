@@ -167,8 +167,7 @@ export default function PendingTopicCard() {
     {/* 조합 결과 — 매트릭스에서 chip을 조합한 뒤 아이디어들이 렌더되는 컬럼.
         CombinedIdeasBoardSection을 재사용해서 explore 보드와 동일한
         칩명 태그 / X 버튼 / FacetNode 사고확장 UX를 그대로 적용. */}
-    {mode === "verify" &&
-      (pendingCombines.length > 0 || combineStatus === "loading") && (
+    {(pendingCombines.length > 0 || combineStatus === "loading") && (
         <div
           ref={combineColRef}
           className="flex w-[calc(100vw-1.5rem)] max-w-full shrink-0 flex-col gap-2 md:w-[560px]"

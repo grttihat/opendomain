@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import InputBar from "./components/InputBar";
 import TopBar, { type TopMode } from "./components/TopBar";
-import BottomBar from "./components/BottomBar";
 import WorkbenchBar from "./components/WorkbenchBar";
+import { BenchUiProvider } from "./state/BoardNav";
 import DebugErrorBoundary from "./components/DebugErrorBoundary";
 import DecompositionTree, {
   FacetJourneyHeader,
@@ -292,33 +292,10 @@ function PageInner() {
                 <div className="flex-1 min-h-0 overflow-auto">
                   <DecompositionTree />
                 </div>
-                {/* 작업대 — 조각이 있거나 조합 모드면 컨트롤러가 접혀도 남는다. */}
+                {/* 작업대 — 카드의 "작업대에"·서랍에서 모은 조각. 분해 설정은
+                    고른 카드 아래 컨트롤러가 맡아서 하단 컨트롤러는 없다. */}
                 <div className="shrink-0 pb-2">
-                  <WorkbenchBar
-                    mode={homeMode}
-                    onOpenDrawer={() => {
-                      setHomeMode("chip");
-                      setControllersCollapsed(false);
-                    }}
-                    onRun={() => {
-                      if (homeMode === "chip") setHomeMode(null);
-                    }}
-                  />
-                </div>
-                {/* 펼칠 때는 상단 컨트롤러가 먼저, 하단은 조금 뒤에 열린다. */}
-                <div
-                  className={`shrink-0 overflow-hidden transition-all duration-200 ease-out ${
-                    showTopicControllers
-                      ? "max-h-[24rem] translate-y-0 opacity-100 delay-200"
-                      : "max-h-0 translate-y-2 opacity-0 pointer-events-none delay-0"
-                  }`}
-                >
-                  <div className="pb-1">
-                    <BottomBar
-                      mode={homeMode}
-                      onComboReady={(fn) => setComboRun(() => fn)}
-                    />
-                  </div>
+                  <WorkbenchBar />
                 </div>
               </>
             ) : (
@@ -430,7 +407,9 @@ export default function Page() {
   return (
     <DebugErrorBoundary>
       <IdeaProvider>
-        <PageInner />
+        <BenchUiProvider>
+          <PageInner />
+        </BenchUiProvider>
       </IdeaProvider>
     </DebugErrorBoundary>
   );
