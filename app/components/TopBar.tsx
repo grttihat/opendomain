@@ -403,7 +403,7 @@ export default function TopBar({
     setTopicText(t);
     setDraft("");
     setEntryAction({ kind, text: t });
-    void runDecompose();
+    void runDecompose(t);
     inputRef.current?.blur();
   };
   const saveEntryMemo = () => {

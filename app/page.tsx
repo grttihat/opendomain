@@ -294,7 +294,7 @@ function PageInner() {
                 </div>
                 {/* 작업대 — 카드의 "작업대에"·서랍에서 모은 조각. 분해 설정은
                     고른 카드 아래 컨트롤러가 맡아서 하단 컨트롤러는 없다. */}
-                <div className="shrink-0 pb-2">
+                <div className="shrink-0 md:pb-2">
                   <WorkbenchBar />
                 </div>
               </>

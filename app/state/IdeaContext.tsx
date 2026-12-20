@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -35,6 +36,7 @@ import {
 } from "@/lib/directions";
 import type { VerifyReport, FocusChipCandidate } from "@/lib/verify";
 import { kBaseConditionPk } from "@/lib/tuner";
+import { kChipTraits } from "@/lib/chipTraits";
 import type { FocusMatrixReq } from "@/lib/prompts";
 
 type Status = "idle" | "loading" | "error";
@@ -237,7 +239,7 @@ type Ctx = {
   status: Status;
   error: string | null;
   clearError: () => void;
-  runDecompose: () => Promise<void>;
+  runDecompose: (text?: string) => Promise<void>;
 
   selectedAxes: Set<string>;
   toggleAxis: (name: string) => void;
@@ -421,6 +423,10 @@ type Ctx = {
   clearWorkbench: () => void;
   workbenchOpts: WorkbenchCombineOpts;
   setWorkbenchOpts: (o: WorkbenchCombineOpts) => void;
+  // 칩에서 가져다 쓸 특성 — 기본 칩은 미리 적어 둔 것, 그 밖은 AI.
+  chipTraits: Record<string, { desc: string; traits: string[] }>;
+  chipTraitsStatus: Record<string, Status>;
+  runChipTraits: (text: string, category?: string | null) => Promise<void>;
   runWorkbenchCombine: (
     pieces?: WorkbenchPiece[],
     opts?: WorkbenchCombineOpts,
@@ -737,6 +743,9 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
     setTopicText("");
     setDecomposition(null);
     setMemoListMode(false);
+    // 새 세션 — 이전 세션에서 고른 카드·축을 비운다.
+    setSelectedPrinciple(null);
+    setSelectedAxes(new Set());
     setTopicDraftTick((t) => t + 1);
   }, []);
 
@@ -1952,8 +1961,8 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
   // Enter on the InputBar just stages pendingTopic. The actual
   // decompose kicks off when the user picks direction/lens/mode on the
   // pending card and clicks "분해 시작" (which calls commitPending).
-  const runDecompose = useCallback(async () => {
-    const trimmed = topicText.trim();
+  const runDecompose = useCallback(async (textArg?: string) => {
+    const trimmed = (textArg ?? topicText).trim();
     if (!trimmed) return;
     setPendingTopic(trimmed);
     setTopicText("");
@@ -2720,6 +2729,42 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
     [decomposition, pendingTopic, selectedPrinciple, pushActivity, selectedLens, principleCustomContext],
   );
 
+  const [chipTraits, setChipTraits] = useState<
+    Record<string, { desc: string; traits: string[] }>
+  >({});
+  const [chipTraitsStatus, setChipTraitsStatus] = useState<Record<string, Status>>({});
+  const runChipTraits = useCallback(
+    async (text: string, category?: string | null) => {
+      const key = text.trim();
+      if (!key || chipTraits[key] || chipTraitsStatus[key] === "loading") return;
+      const known = kChipTraits[key];
+      if (known) {
+        setChipTraits((m) => ({ ...m, [key]: known }));
+        return;
+      }
+      setChipTraitsStatus((s) => ({ ...s, [key]: "loading" }));
+      try {
+        const res = await fetch(apiPath("/api/chip-traits"), {
+          method: "POST",
+          headers: apiHeaders(),
+          body: JSON.stringify({
+            chipText: key,
+            category: category ?? null,
+            topicText: decomposition?.topicText ?? pendingTopic ?? null,
+          }),
+        });
+        const data = (await res.json()) as { desc?: string; traits?: string[]; error?: string };
+        if (!res.ok || !data.traits?.length) throw new Error(data.error ?? `Request failed: ${res.status}`);
+        setChipTraits((m) => ({ ...m, [key]: { desc: data.desc ?? "", traits: data.traits! } }));
+        setChipTraitsStatus((s) => ({ ...s, [key]: "idle" }));
+      } catch (err) {
+        setChipTraitsStatus((s) => ({ ...s, [key]: "error" }));
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [chipTraits, chipTraitsStatus, apiHeaders, decomposition, pendingTopic],
+  );
+
   // ── 작업대 ─────────────────────────────────────────────────────────
   const [workbench, setWorkbench] = useState<WorkbenchPiece[]>([]);
   const [workbenchOpts, setWorkbenchOpts] = useState<WorkbenchCombineOpts>({});
@@ -2732,6 +2777,38 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
           : [...prev, p],
     );
   }, []);
+  // 작업대는 세션(주제 페이지)마다 따로다. 다른 세션으로 가면 지금 작업대를
+  // 그 세션 몫으로 맡겨 두고, 새 세션의 작업대를 꺼낸다. 메모 탭에 다녀와도
+  // 바뀌지 않는다. 주제를 세우는 중(draft)에 올린 조각은 그 주제로 막 만든
+  // 페이지로 따라간다.
+  const benchStoreRef = useRef<Record<string, WorkbenchPiece[]>>({});
+  const benchKeyRef = useRef<string>("draft");
+  useEffect(() => {
+    if (inputMode !== "topic") return;
+    const nextKey = currentPageId ?? "draft";
+    const prevKey = benchKeyRef.current;
+    if (prevKey === nextKey) return;
+    benchKeyRef.current = nextKey;
+    setWorkbench((cur) => {
+      benchStoreRef.current[prevKey] = cur;
+      const stored = benchStoreRef.current[nextKey];
+      if (stored) return stored;
+      const justMade = pages.find((p) => p.id === nextKey);
+      if (prevKey === "draft" && justMade && Date.now() - justMade.createdAt < 5 * 60 * 1000) {
+        delete benchStoreRef.current.draft;
+        return cur;
+      }
+      return [];
+    });
+  }, [currentPageId, inputMode, pages]);
+  // 새 주제 시작(사고확장 탭 다시 누르기 등) = 새 세션 → 빈 작업대.
+  useEffect(() => {
+    if (topicDraftTick === 0) return;
+    delete benchStoreRef.current.draft;
+    if (currentPageId === null) setWorkbench([]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [topicDraftTick]);
+
   const removeWorkbenchPiece = useCallback((id: string) => {
     setWorkbench((prev) => prev.filter((x) => x.id !== id));
   }, []);
@@ -2980,6 +3057,9 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
       workbenchOpts,
       setWorkbenchOpts,
       runWorkbenchCombine,
+      chipTraits,
+      chipTraitsStatus,
+      runChipTraits,
       inputMode,
       setInputMode,
       memos,
@@ -3178,6 +3258,9 @@ export function IdeaProvider({ children }: { children: ReactNode }) {
       workbenchOpts,
       setWorkbenchOpts,
       runWorkbenchCombine,
+      chipTraits,
+      chipTraitsStatus,
+      runChipTraits,
       inputMode,
       memos,
       addMemo,
