@@ -1,8 +1,15 @@
 import { fewShotAddendum, hasFewShot, type FewShotKey } from "./fewshot";
 
+// 이미지는 user 메시지에만 붙인다. base64 본문(접두어 없이)과 MIME 타입.
+export type ImagePart = {
+  mediaType: "image/jpeg" | "image/png" | "image/webp";
+  data: string;
+};
+
 export type Message = {
   role: "system" | "user" | "assistant";
   content: string;
+  images?: ImagePart[];
 };
 
 export type Provider = "gemini" | "anthropic";
@@ -17,6 +24,9 @@ export type CallLLMParams = {
   // Which button (and direction) this call is, so Haiku 5.5 gets matching
   // 4.5-written examples; see lib/fewshot.ts. Ignored for Gemini.
   fewShotKey?: FewShotKey;
+  // Haiku 5.5 effort override (default "low"). Image/space reasoning reads
+  // better at "medium".
+  effort?: "low" | "medium" | "high";
 };
 
 const GEMINI_URL =
@@ -34,7 +44,7 @@ async function callGemini(params: CallLLMParams): Promise<string> {
   const finalMessages = jsonMode ? withJsonInstruction(messages) : messages;
   const body: Record<string, unknown> = {
     model,
-    messages: finalMessages,
+    messages: finalMessages.map(toOpenAIMessage),
     temperature,
   };
   if (jsonMode) body.response_format = { type: "json_object" };
@@ -134,6 +144,32 @@ function friendlyGeminiError(status: number, rawText: string): string {
   return `Gemini 오류(${status}). 잠시 뒤 다시 시도해주세요.${suggestPaid}`;
 }
 
+function toOpenAIMessage(m: Message) {
+  if (!m.images?.length) return { role: m.role, content: m.content };
+  return {
+    role: m.role,
+    content: [
+      ...m.images.map((img) => ({
+        type: "image_url",
+        image_url: { url: `data:${img.mediaType};base64,${img.data}` },
+      })),
+      { type: "text", text: m.content },
+    ],
+  };
+}
+
+function toAnthropicContent(m: Message) {
+  if (!m.images?.length) return m.content;
+  // Images before text, per Anthropic's vision guidance.
+  return [
+    ...m.images.map((img) => ({
+      type: "image",
+      source: { type: "base64", media_type: img.mediaType, data: img.data },
+    })),
+    { type: "text", text: m.content },
+  ];
+}
+
 function withJsonInstruction(messages: Message[]): Message[] {
   const instruction =
     "반드시 유효한 JSON 객체만 응답하라. 코드 펜스(```) 없이 원시 JSON.";
@@ -155,7 +191,7 @@ async function callAnthropic(params: CallLLMParams): Promise<string> {
     .map((m) => m.content);
   const nonSystem = messages
     .filter((m) => m.role !== "system")
-    .map((m) => ({ role: m.role, content: m.content }));
+    .map((m) => ({ role: m.role, content: toAnthropicContent(m) }));
 
   const baseSystem = jsonMode
     ? `${systemParts.join("\n\n")}\n\n반드시 유효한 JSON 객체만 응답하라. 코드 블록·설명 없이 원시 JSON.`
@@ -168,7 +204,7 @@ async function callAnthropic(params: CallLLMParams): Promise<string> {
   const body = {
     model,
     max_tokens: 8192,
-    ...(isHaiku55 ? { output_config: { effort: "low" } } : { temperature }),
+    ...(isHaiku55 ? { output_config: { effort: params.effort ?? "low" } } : { temperature }),
     system,
     messages: nonSystem,
   };

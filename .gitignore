@@ -24,3 +24,6 @@ android/capacitor.settings.gradle
 ios/App/build/
 ios/App/Pods/
 ios/App/App/public/
+
+# Room photos for scripts/test-scan-space.mjs
+test-spaces/

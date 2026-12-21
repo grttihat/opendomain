@@ -7,6 +7,7 @@ type Props = {
   open: boolean;
   onClose: () => void;
   onOpenBusinessInfo: () => void;
+  onOpenSpaceScan: () => void;
 };
 
 // Left-anchored drawer. The top is a blank tap-to-close zone (no
@@ -18,6 +19,7 @@ export default function SessionHistoryDrawer({
   open,
   onClose,
   onOpenBusinessInfo,
+  onOpenSpaceScan,
 }: Props) {
   const {
     pages,
@@ -207,6 +209,24 @@ export default function SessionHistoryDrawer({
                 <span>로그인</span>
               </button>
             ))}
+          <button
+            onClick={() => {
+              onClose();
+              onOpenSpaceScan();
+            }}
+            className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-[14px] text-text-secondary hover:bg-white/[0.06] hover:text-text-primary"
+          >
+            <svg viewBox="0 0 24 24" fill="none" className="h-4 w-4">
+              <path
+                d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+              />
+              <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.5" />
+            </svg>
+            <span>공간에서 찾기</span>
+          </button>
           <button
             onClick={() => {
               onClose();

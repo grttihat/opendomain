@@ -93,3 +93,9 @@ body.inputbar-focused main .overflow-y-auto {
   overflow: hidden !important;
   touch-action: none;
 }
+
+/* 공간 모드: 장면을 담을 때 화면이 잠깐 밝아진다 */
+@keyframes scanflash {
+  from { background-color: rgba(255, 255, 255, 0.35); }
+  to { background-color: rgba(255, 255, 255, 0); }
+}
