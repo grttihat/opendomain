@@ -99,3 +99,17 @@ body.inputbar-focused main .overflow-y-auto {
   from { background-color: rgba(255, 255, 255, 0.35); }
   to { background-color: rgba(255, 255, 255, 0); }
 }
+
+/* 공간 모드: AI가 장면을 보는 동안 빛줄기가 위에서 아래로 훑는다 */
+@keyframes scansweep {
+  from { transform: translateY(-30%); opacity: 0; }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  to { transform: translateY(100%); opacity: 0; }
+}
+/* 공간 모드: 찾은 점이 톡 하고 나타난다 */
+@keyframes spotin {
+  from { transform: translate(-50%, -50%) scale(0.2); opacity: 0; }
+  60% { transform: translate(-50%, -50%) scale(1.15); opacity: 1; }
+  to { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+}

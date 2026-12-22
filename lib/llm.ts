@@ -27,6 +27,9 @@ export type CallLLMParams = {
   // Haiku 5.5 effort override (default "low"). Image/space reasoning reads
   // better at "medium".
   effort?: "low" | "medium" | "high";
+  // Haiku 5.5: turn thinking off (allowed at effort high or below). For
+  // latency-critical calls like the live camera spots (~4s vs ~10s).
+  noThinking?: boolean;
 };
 
 const GEMINI_URL =
@@ -205,6 +208,7 @@ async function callAnthropic(params: CallLLMParams): Promise<string> {
     model,
     max_tokens: 8192,
     ...(isHaiku55 ? { output_config: { effort: params.effort ?? "low" } } : { temperature }),
+    ...(isHaiku55 && params.noThinking ? { thinking: { type: "disabled" } } : {}),
     system,
     messages: nonSystem,
   };
