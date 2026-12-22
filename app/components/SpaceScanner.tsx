@@ -33,7 +33,11 @@ const LOST_RATIO = 0.35;
 const FULL_SEARCH_EVERY_MS = 700;
 const DEDUPE_DIST = 0.07; // 같은 이름의 점이 이보다 가까우면 하나만
 const FOUND_SHOW_MS = 2500;
-const GUIDE_KEY = "spaceLiveGuideSeen2";
+const GUIDE_KEY = "spaceLiveGuideSeen3";
+// 찾은 것이 이만큼 모이고 읽는 중인 장면이 없으면 AI가 먼저 아이디어를 낸다(한 번).
+const AUTO_SUGGEST_MIN = 6;
+// 그 뒤로 이만큼 더 찾으면 "새로 찾은 것으로 다시 제안"을 띄운다.
+const RESUGGEST_GAIN = 4;
 
 type Thumbs = { fine: Int16Array; coarse: Int16Array; contrast: number };
 type Scene = {
@@ -72,6 +76,7 @@ type Result = {
   summary: string;
   steps: string[];
   uses: string[];
+  core?: string[];
   buy: string[];
   caution: string;
 };
@@ -82,6 +87,8 @@ type Results = {
   label: string;
   list: Result[];
   error?: string;
+  auto?: boolean; // 주제 없이 둘러볼 때 AI가 먼저 만든 제안
+  at?: number;
 };
 
 const refOf = (sceneId: number, spot: Spot) => `${sceneId}:${spot.id}`;
@@ -388,6 +395,8 @@ export default function SpaceScanner({
   const videoRef = useRef<HTMLVideoElement>(null);
   // 추적 루프가 읽는 "눈여겨볼 점들"
   const focusRef = useRef<Selected[]>([]);
+  const autoRanRef = useRef(false);
+  const suggestedCountRef = useRef(0);
   const stageRef = useRef<HTMLDivElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fineCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -421,6 +430,8 @@ export default function SpaceScanner({
     setResultsOpen(false);
     setActiveIdx(null);
     setGoalEdit(null);
+    autoRanRef.current = false;
+    suggestedCountRef.current = 0;
     tracksRef.current = new Map();
     queueRef.current = [];
     inflightRef.current = 0;
@@ -776,19 +787,28 @@ export default function SpaceScanner({
   // 해결책 받기(하고 싶은 일 있음/없음) 또는 작업대 조합(picks).
   // 작업대 조합은 사고확장기 작업대와 같은 규칙(조각을 모두 맞물리게)으로
   // /api/space-solve 의 picks 모드를 쓴다.
-  const runSolve = async (goalOverride?: string, picks?: TrayPiece[]) => {
+  const runSolve = async (
+    goalOverride?: string,
+    picks?: TrayPiece[],
+    opts?: { auto?: boolean },
+  ) => {
+    const auto = Boolean(opts?.auto);
     const g = (goalOverride ?? goalRef.current).trim();
     const kind: Results["kind"] = picks?.length ? "combine" : "solve";
     const label = picks?.length
       ? picks.map((p) => (p.trait ? `${p.spot.name}·${p.trait}` : p.spot.name)).join(" + ")
       : "";
     const { items, conds } = collectInventory(new Set(picks?.map((p) => p.ref) ?? []));
+    if (kind === "solve") suggestedCountRef.current = items.length;
     const session = sessionRef.current;
-    setSelected(null);
-    setCombineMode(false);
+    // 자동 제안은 하던 일을 방해하지 않게 시트를 열지 않고 하단 띠로만.
+    if (!auto) {
+      setSelected(null);
+      setCombineMode(false);
+      setResultsOpen(true);
+    }
     setActiveIdx(null);
-    setResultsOpen(true);
-    setResults({ kind, status: "loading", goalUsed: g, label, list: [] });
+    setResults({ kind, status: "loading", goalUsed: g, label, list: [], auto });
     try {
       const res = await fetch(apiPath("/api/space-solve"), {
         method: "POST",
@@ -803,8 +823,8 @@ export default function SpaceScanner({
       const json = (await res.json()) as { solutions?: Result[]; error?: string };
       if (!res.ok || !json.solutions?.length) throw new Error(json.error ?? "결과가 없어요");
       if (session !== sessionRef.current) return;
-      setResults({ kind, status: "done", goalUsed: g, label, list: json.solutions });
-      setActiveIdx(0);
+      setResults({ kind, status: "done", goalUsed: g, label, list: json.solutions, auto, at: Date.now() });
+      if (!auto) setActiveIdx(0);
     } catch (err) {
       if (session !== sessionRef.current) return;
       setResults({
@@ -814,6 +834,7 @@ export default function SpaceScanner({
         label,
         list: [],
         error: err instanceof Error ? err.message : String(err),
+        auto,
       });
     }
   };
@@ -849,6 +870,21 @@ export default function SpaceScanner({
     : activeResult
       ? activeResult.uses.map((r) => spotByRef.get(r)).filter((x): x is Selected => Boolean(x))
       : [];
+  // 찾은 것(이름 겹침 없이) 개수
+  const uniqueItemCount = new Set(
+    scenes.flatMap((s) => s.spots.filter((p) => p.kind === "item").map((p) => itemKey(p.name))),
+  ).size;
+  const readingNow = scenes.some((s) => s.status === "reading");
+
+  // AI 선제안: 충분히 찾았고 읽는 중인 장면이 없으면 한 번 알아서.
+  useEffect(() => {
+    if (!open || phase !== "live" || autoRanRef.current) return;
+    if (readingNow || uniqueItemCount < AUTO_SUGGEST_MIN || results) return;
+    autoRanRef.current = true;
+    runSolve(undefined, undefined, { auto: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, phase, readingNow, uniqueItemCount, results]);
+
   const trayIndex = new Map<string, number>();
   tray.forEach((p, i) => {
     if (!trayIndex.has(p.ref)) trayIndex.set(p.ref, i + 1);
@@ -872,6 +908,19 @@ export default function SpaceScanner({
           ? "조합할 점을 톡톡 눌러 고르세요 (2개 이상)"
           : `${tray.length}개 골랐어요 · 아래 '조합하기'`,
       tone: "busy",
+    };
+  else if (
+    results?.status === "done" &&
+    !resultsOpen &&
+    !activeResult &&
+    results.at &&
+    Date.now() - results.at < 5000
+  )
+    status = {
+      text: results.auto
+        ? `찾은 것들로 아이디어 ${results.list.length}개를 먼저 만들었어요 · 아래에서 펼쳐 보세요`
+        : `${results.list.length}개 만들었어요 · 아래에서 펼쳐 보세요`,
+      tone: "good",
     };
   else if (readingScenes.length && lostReading)
     status = { text: "아까 장면에서 벗어났어요 · 돌아오면 점이 떠요", tone: "busy" };
@@ -904,6 +953,50 @@ export default function SpaceScanner({
 
   const selKey = selected ? `${selected.sceneId}:${selected.spot.id}` : null;
   const selDetail = selKey ? details[selKey] : undefined;
+
+  // 핵심 조합 재료를 "창턱 + 접이식 테이블" 꼴로
+  const coreLabel = (r?: Result) => {
+    const refs = r?.core?.length ? r.core : [];
+    const names = refs
+      .map((ref) => spotByRef.get(ref)?.spot.name)
+      .filter((n): n is string => Boolean(n));
+    return names.length >= 2 ? names.join(" + ") : "";
+  };
+
+  // 카메라 작업대 줄: 하단 바와 점 자세히 시트 양쪽에서 같은 모양으로.
+  // 방금 올린 조각(맨 끝)은 테두리로 강조. 조각을 누르면 뺀다.
+  const trayBar = (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className="flex items-center gap-1.5 rounded-xl bg-black/60 p-1.5 ring-1 ring-accent-blue/40"
+    >
+      <span className="shrink-0 px-1.5 text-[11px] font-semibold text-accent-blue">
+        작업대 {tray.length}
+      </span>
+      <div className="flex flex-1 gap-1 overflow-x-auto">
+        {tray.map((p, i) => (
+          <button
+            key={p.key}
+            onClick={() => setTray((cur) => cur.filter((x) => x.key !== p.key))}
+            className={`shrink-0 rounded-full px-2 py-1 text-[11px] text-white ${
+              i === tray.length - 1 ? "bg-accent-blue/35 ring-1 ring-accent-blue" : "bg-accent-blue/20"
+            }`}
+            style={i === tray.length - 1 ? { animation: "trayin 0.3s ease-out" } : undefined}
+          >
+            {i + 1} {p.spot.name}
+            {p.trait ? ` · ${p.trait}` : ""} ✕
+          </button>
+        ))}
+      </div>
+      <button
+        onClick={runCombine}
+        disabled={tray.length < 2}
+        className="shrink-0 rounded-full bg-accent-blue px-3 py-1.5 text-[12px] font-semibold text-black disabled:bg-white/[0.12] disabled:text-white/70"
+      >
+        {tray.length < 2 ? "하나 더 올리면 조합" : "조합하기"}
+      </button>
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-[70] flex flex-col bg-black text-text-primary">
@@ -971,7 +1064,7 @@ export default function SpaceScanner({
             {goal.trim() ? "카메라 켜고 둘러보기" : "일단 둘러보기"}
           </button>
           <p className="text-[12px] leading-relaxed text-text-secondary">
-            카메라로 공간을 비추고 톡 치면 쓸 만한 것 위에 점이 떠요. 화면은 저장하지 않아요.
+            카메라로 공간을 비추고 톡 치면 쓸 만한 것 위에 점이 떠요. 하고 싶은 일이 없어도 괜찮아요 — 몇 군데 톡 하면 AI가 찾은 것들을 조합해 아이디어를 먼저 제안해요. 화면은 저장하지 않아요.
           </p>
         </div>
       )}
@@ -1096,15 +1189,47 @@ export default function SpaceScanner({
                   onClick={(e) => e.stopPropagation()}
                   className="mb-2 flex items-center gap-2 rounded-xl bg-accent-blue/15 px-3 py-2 ring-1 ring-accent-blue/50"
                 >
-                  <span className="min-w-0 flex-1 truncate text-[12px] text-white">
-                    {results.status === "loading"
-                      ? "해결책을 짜는 중…"
-                      : results.status === "error"
-                        ? "해결책을 못 만들었어요"
-                        : activeResult
-                          ? `■ ${activeResult.title} · 재료 ${activeResult.uses.length}개 빛나는 중`
-                          : `${results.kind === "solve" ? "해결책" : "조합"} ${results.list.length}개`}
+                  <span className="min-w-0 flex-1 text-[12px] text-white">
+                    {results.status === "loading" ? (
+                      <span className="flex items-center gap-1.5">
+                        <span className="h-3 w-3 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                        {results.auto ? "AI가 찾은 것들로 아이디어를 짜는 중…" : "해결책을 짜는 중…"}
+                      </span>
+                    ) : results.status === "error" ? (
+                      "아이디어를 못 만들었어요"
+                    ) : activeResult ? (
+                      <span className="block truncate">
+                        ■ {activeResult.title} · 재료 {activeResult.uses.length}개 빛나는 중
+                      </span>
+                    ) : (
+                      <>
+                        <span className="block truncate font-semibold">
+                          {results.kind === "combine"
+                            ? `조합 ${results.list.length}개`
+                            : results.goalUsed
+                              ? `해결책 ${results.list.length}개`
+                              : `AI 제안 ${results.list.length}개`}
+                          {" · "}
+                          {results.list[0]?.title}
+                        </span>
+                        {coreLabel(results.list[0]) && (
+                          <span className="block truncate text-[11px] text-white/70">
+                            {coreLabel(results.list[0])}
+                          </span>
+                        )}
+                      </>
+                    )}
                   </span>
+                  {results.kind === "solve" &&
+                    results.status !== "loading" &&
+                    uniqueItemCount - suggestedCountRef.current >= RESUGGEST_GAIN && (
+                      <button
+                        onClick={() => runSolve(undefined, undefined, { auto: !results.goalUsed })}
+                        className="shrink-0 rounded-full bg-white/[0.15] px-2.5 py-1 text-[11px] text-white"
+                      >
+                        새로 찾은 {uniqueItemCount - suggestedCountRef.current}개로 다시
+                      </button>
+                    )}
                   <button
                     onClick={() => setResultsOpen(true)}
                     className="shrink-0 rounded-full bg-accent-blue px-3 py-1 text-[12px] font-semibold text-black"
@@ -1132,33 +1257,7 @@ export default function SpaceScanner({
                 />
               )}
               {/* 카메라 작업대 */}
-              {tray.length > 0 && (
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  className="mt-2 flex items-center gap-1.5 rounded-xl bg-black/60 p-1.5 ring-1 ring-accent-blue/40"
-                >
-                  <span className="shrink-0 px-1.5 text-[11px] font-semibold text-accent-blue">작업대</span>
-                  <div className="flex flex-1 gap-1 overflow-x-auto">
-                    {tray.map((p, i) => (
-                      <button
-                        key={p.key}
-                        onClick={() => setTray((cur) => cur.filter((x) => x.key !== p.key))}
-                        className="shrink-0 rounded-full bg-accent-blue/20 px-2 py-1 text-[11px] text-white"
-                      >
-                        {i + 1} {p.spot.name}
-                        {p.trait ? ` · ${p.trait}` : ""} ✕
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    onClick={runCombine}
-                    disabled={tray.length < 2}
-                    className="shrink-0 rounded-full bg-accent-blue px-3 py-1.5 text-[12px] font-semibold text-black disabled:opacity-40"
-                  >
-                    조합하기
-                  </button>
-                </div>
-              )}
+              {tray.length > 0 && <div className="mt-2">{trayBar}</div>}
               <div className="mt-2 flex items-center gap-2">
               <span className="flex-1 text-[11px] text-white/80">
                 찾은 것 {allItems.length} · 조건 {allConds.length} · 장면 {scenes.length}/{MAX_SCENES}
@@ -1206,7 +1305,7 @@ export default function SpaceScanner({
                 disabled={allItems.length < 2 || results?.status === "loading"}
                 className="rounded-full bg-white px-3 py-1.5 text-[12px] font-semibold text-black disabled:bg-white/20 disabled:text-white/60"
               >
-                {goal.trim() ? "해결책 받기" : "AI 추천"}
+                {goal.trim() ? "해결책 받기" : "AI 제안"}
               </button>
               </div>
             </div>
@@ -1299,17 +1398,11 @@ export default function SpaceScanner({
                       : "bg-white/[0.1] text-text-primary"
                   }`}
                 >
-                  {tray.some((p) => p.key === selKey) ? "✓ 작업대에 있음" : "통째로 작업대에"}
+                  {tray.some((p) => p.key === selKey) ? "✓ 작업대에 있음 · 다시 누르면 빼기" : "통째로 작업대에 올리기"}
                 </button>
-                {tray.length >= 2 && (
-                  <button
-                    onClick={runCombine}
-                    className="h-10 flex-1 rounded-xl bg-accent-blue text-[13px] font-semibold text-black"
-                  >
-                    작업대 {tray.length}개 조합하기
-                  </button>
-                )}
               </div>
+              {/* 지금 작업대: 올린 게 바로 보이게 */}
+              {tray.length > 0 && <div className="mt-2">{trayBar}</div>}
             </div>
           )}
 
@@ -1389,7 +1482,9 @@ export default function SpaceScanner({
                   <div className="mt-0.5 text-[11px] text-text-secondary">
                     {results.kind === "combine"
                       ? "고른 재료를 모두 맞물려 쓰는 방법이에요 · 고르면 재료가 빛나요"
-                      : "카메라로 찾은 것만으로 짰어요 · 고르면 재료가 빛나요"}
+                      : results.goalUsed
+                        ? "카메라로 찾은 것만으로 짰어요 · 고르면 재료가 빛나요"
+                        : "AI가 찾은 것들을 조합해 먼저 제안한 아이디어예요 · 고르면 재료가 빛나요"}
                   </div>
                 </div>
                 <button
@@ -1441,6 +1536,11 @@ export default function SpaceScanner({
                             }`}
                           >
                             <button onClick={() => setActiveIdx(on ? null : i)} className="w-full text-left">
+                              {coreLabel(r) && (
+                                <div className="mb-0.5 text-[11px] font-semibold text-accent-blue">
+                                  {coreLabel(r)}
+                                </div>
+                              )}
                               <div className="text-[14px] font-semibold">{r.title}</div>
                               <div className="mt-0.5 text-[12px] text-text-secondary">{r.summary}</div>
                             </button>
@@ -1628,7 +1728,7 @@ export default function SpaceScanner({
                     다른 곳을 비추고 또 톡 치면 점이 쌓여요. 화면을 옮겨 점이 사라져도 아래 칩을 누르면 그 물건을 다시 띄워 줘요.
                   </GuideStep>
                   <GuideStep n={5} title="해결책 · 조합">
-                    아래 &lsquo;해결책 받기&rsquo;(하고 싶은 일이 없으면 &lsquo;AI 추천&rsquo;)를 누르면 찾은 것만으로 방법을 짜 줘요. &lsquo;점 조합&rsquo;을 켜고 점을 톡톡 고르면 그 점들로 직접 조합해요. 재료로 쓰는 점은 파랗게 빛나요.
+                    찾은 것이 {AUTO_SUGGEST_MIN}개쯤 모이면 AI가 &ldquo;A + B로 이런 걸&rdquo; 하는 조합 아이디어를 먼저 띄워요. 하고 싶은 일을 정했으면 &lsquo;해결책 받기&rsquo;로 그 일에 맞춰 짜 줘요. &lsquo;점 조합&rsquo;을 켜고 점을 톡톡 고르면 그 점들로 직접 조합해요. 재료로 쓰는 점은 파랗게 빛나요.
                   </GuideStep>
                 </ol>
                 <p className="mt-4 text-[12px] text-text-secondary">

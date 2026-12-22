@@ -28,12 +28,15 @@ export type SpaceSolution = {
   summary: string;
   steps: string[];
   uses: string[];
+  // 이 해결책의 핵심 조합 재료(2~3개) — "A + B" 로 보여 준다.
+  core: string[];
   buy: string[];
   caution: string;
 };
 
 const RULES = `규칙:
 - "쓰는 것(uses)"에는 아래 목록에 있는 것만, 목록의 코드(s1, c2 …)로 적는다. 공간 조건(c…)도 활용했으면 넣는다.
+- core: uses 중 이 해결책을 만드는 핵심 조합 재료 2~3개(사물 s… 위주).
 - 목록에 없는데 꼭 필요한 것은 buy에. 적을수록 좋다. 0개가 가장 좋다.
 - 서로 다른 접근 3개. 같은 물건을 조금 바꾼 변형 3개가 아니라, 다른 재료 조합·다른 자리·다른 방식이어야 한다.
 - steps: 손으로 바로 할 수 있는 구체 행동 3~5개. 각 30자 안팎. 물건 이름을 넣어 쓴다("접이식 테이블을 창턱 높이에 맞춰 붙인다").
@@ -43,17 +46,19 @@ const RULES = `규칙:
 - 생활 언어로. 전문 용어 금지.
 
 JSON으로만 답한다:
-{"solutions":[{"title":"...","summary":"...","steps":["..."],"uses":["s1","c2"],"buy":["..."],"caution":"..."}]}`;
+{"solutions":[{"title":"...","summary":"...","core":["s1","s4"],"steps":["..."],"uses":["s1","s4","c2"],"buy":["..."],"caution":"..."}]}`;
 
 const GOAL_SYSTEM = `너는 사용자가 지금 서 있는 공간에 실제로 있는 것만으로 하고 싶은 일을 해내는 방법을 찾는다. 새로 사지 않고, 있는 것을 다르게 쓰는 게 핵심이다(뒤집기, 펴기, 잘라 쓰기, 다른 자리로 옮기기, 둘을 합치기).
 title: 해결책 이름(12자 안팎, 예: "창턱 확장 책상").
 
 ${RULES}`;
 
-const SUGGEST_SYSTEM = `너는 사용자가 지금 서 있는 공간을 보고, 여기 있는 것만으로 생활이 나아질 만한 일을 추천한다. 사용자는 아직 하고 싶은 일을 정하지 않았다.
-- 이 공간에서 실제로 쓸모 있을 일 3개를 서로 다른 생활 영역에서 고른다(예: 일·휴식·정리·요리·취미·촬영).
-- title: 할 일 이름(14자 안팎, 예: "창가 홈카페 코너").
-- 뻔한 청소·정리보다, 있는 것을 다르게 써서 새 쓰임이 생기는 일을 고른다.
+const SUGGEST_SYSTEM = `너는 사용자가 지금 서 있는 공간을 보고, 여기 있는 것들을 **뜻밖에 맞물려** 새 쓰임을 만드는 조합 아이디어를 먼저 제안한다. 사용자는 아직 하고 싶은 일을 정하지 않았다.
+- 아이디어마다 목록에서 서로 다른 것 2~3개를 골라 조합한다. 평소엔 같이 쓰지 않던 것끼리일수록 좋다(예: 접이식 테이블 + 창턱 → 창가 책상, 이불 + 빨래 건조대 → 아이 텐트).
+- 세 아이디어는 서로 다른 핵심 재료와 서로 다른 생활 영역(일·휴식·놀이·요리·정리·촬영·취미 등)에서 고른다.
+- 뻔한 청소·정리·장식보다, 조합해서 이 공간에 없던 쓸모가 생기는 것을 고른다.
+- title: 할 수 있게 되는 것(14자 안팎, 예: "창가 홈카페 코너").
+- summary: "A와 B를 ~해서 ~한다" 꼴로 조합이 드러나게 한 줄.
 
 ${RULES}`;
 
@@ -152,6 +157,9 @@ export async function POST(req: Request) {
           summary: str(o.summary),
           steps: strList(o.steps, 6),
           uses: strList(o.uses, 12)
+            .map((c) => codeToRef.get(c.toLowerCase()))
+            .filter((r): r is string => Boolean(r)),
+          core: strList(o.core, 3)
             .map((c) => codeToRef.get(c.toLowerCase()))
             .filter((r): r is string => Boolean(r)),
           buy: strList(o.buy, 5),

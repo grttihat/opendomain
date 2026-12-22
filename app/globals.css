@@ -113,3 +113,9 @@ body.inputbar-focused main .overflow-y-auto {
   60% { transform: translate(-50%, -50%) scale(1.15); opacity: 1; }
   to { transform: translate(-50%, -50%) scale(1); opacity: 1; }
 }
+
+/* 공간 모드: 작업대에 방금 올린 조각 */
+@keyframes trayin {
+  from { transform: scale(0.6); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
