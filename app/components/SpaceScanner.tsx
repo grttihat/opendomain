@@ -77,6 +77,7 @@ type Result = {
   steps: string[];
   uses: string[];
   core?: string[];
+  principle?: string;
   buy: string[];
   caution: string;
 };
@@ -89,7 +90,17 @@ type Results = {
   error?: string;
   auto?: boolean; // 주제 없이 둘러볼 때 AI가 먼저 만든 제안
   at?: number;
+  flavor?: Flavor | null;
 };
+// 하고 싶은 일이 없을 때 제안 종류. null = 섞어서.
+type Flavor = "invent" | "fix" | "play" | "space";
+const FLAVORS: { id: Flavor | null; label: string }[] = [
+  { id: null, label: "골고루" },
+  { id: "invent", label: "만들기·발명" },
+  { id: "fix", label: "생활 문제 해결" },
+  { id: "play", label: "놀이·선물" },
+  { id: "space", label: "공간 꾸미기" },
+];
 
 const refOf = (sceneId: number, spot: Spot) => `${sceneId}:${spot.id}`;
 
@@ -790,9 +801,10 @@ export default function SpaceScanner({
   const runSolve = async (
     goalOverride?: string,
     picks?: TrayPiece[],
-    opts?: { auto?: boolean },
+    opts?: { auto?: boolean; flavor?: Flavor | null },
   ) => {
     const auto = Boolean(opts?.auto);
+    const flavor = opts?.flavor ?? null;
     const g = (goalOverride ?? goalRef.current).trim();
     const kind: Results["kind"] = picks?.length ? "combine" : "solve";
     const label = picks?.length
@@ -808,7 +820,7 @@ export default function SpaceScanner({
       setResultsOpen(true);
     }
     setActiveIdx(null);
-    setResults({ kind, status: "loading", goalUsed: g, label, list: [], auto });
+    setResults({ kind, status: "loading", goalUsed: g, label, list: [], auto, flavor });
     try {
       const res = await fetch(apiPath("/api/space-solve"), {
         method: "POST",
@@ -818,12 +830,13 @@ export default function SpaceScanner({
           items,
           conds,
           picks: picks?.map((p) => ({ ref: p.ref, trait: p.trait })),
+          flavor,
         }),
       });
       const json = (await res.json()) as { solutions?: Result[]; error?: string };
       if (!res.ok || !json.solutions?.length) throw new Error(json.error ?? "결과가 없어요");
       if (session !== sessionRef.current) return;
-      setResults({ kind, status: "done", goalUsed: g, label, list: json.solutions, auto, at: Date.now() });
+      setResults({ kind, status: "done", goalUsed: g, label, list: json.solutions, auto, flavor, at: Date.now() });
       if (!auto) setActiveIdx(0);
     } catch (err) {
       if (session !== sessionRef.current) return;
@@ -835,6 +848,7 @@ export default function SpaceScanner({
         list: [],
         error: err instanceof Error ? err.message : String(err),
         auto,
+        flavor,
       });
     }
   };
@@ -1224,7 +1238,7 @@ export default function SpaceScanner({
                     results.status !== "loading" &&
                     uniqueItemCount - suggestedCountRef.current >= RESUGGEST_GAIN && (
                       <button
-                        onClick={() => runSolve(undefined, undefined, { auto: !results.goalUsed })}
+                        onClick={() => runSolve(undefined, undefined, { auto: !results.goalUsed, flavor: results.flavor ?? null })}
                         className="shrink-0 rounded-full bg-white/[0.15] px-2.5 py-1 text-[11px] text-white"
                       >
                         새로 찾은 {uniqueItemCount - suggestedCountRef.current}개로 다시
@@ -1484,7 +1498,7 @@ export default function SpaceScanner({
                       ? "고른 재료를 모두 맞물려 쓰는 방법이에요 · 고르면 재료가 빛나요"
                       : results.goalUsed
                         ? "카메라로 찾은 것만으로 짰어요 · 고르면 재료가 빛나요"
-                        : "AI가 찾은 것들을 조합해 먼저 제안한 아이디어예요 · 고르면 재료가 빛나요"}
+                        : "찾은 물건을 원리로 쪼개 조합한 아이디어예요 · 고르면 재료가 빛나요"}
                   </div>
                 </div>
                 <button
@@ -1503,13 +1517,32 @@ export default function SpaceScanner({
                   하고 싶은 일이 있나요? 적으면 그 일에 맞춰 다시 짜 드려요 →
                 </button>
               )}
+              {results.kind === "solve" && !results.goalUsed && (
+                <div className="mb-2 flex gap-1.5 overflow-x-auto px-4">
+                  {FLAVORS.map((f) => {
+                    const on = (results.flavor ?? null) === f.id;
+                    return (
+                      <button
+                        key={f.label}
+                        disabled={results.status === "loading"}
+                        onClick={() => !on && runSolve("", undefined, { flavor: f.id })}
+                        className={`shrink-0 rounded-full px-3 py-1 text-[12px] disabled:opacity-50 ${
+                          on ? "bg-white text-black" : "bg-white/[0.08] text-text-secondary hover:text-text-primary"
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               <div className="flex-1 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
                 {results.status === "loading" && (
                   <div className="flex items-center gap-2 py-6 text-[13px] text-text-secondary">
                     <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
                     {results.kind === "solve"
-                      ? `찾은 것 ${allItems.length}개로 해결책을 짜는 중… 10초쯤 걸려요`
+                      ? `찾은 것 ${allItems.length}개로 ${results.goalUsed ? "해결책" : "아이디어"}를 짜는 중… 10초쯤 걸려요`
                       : "조합하는 중…"}
                   </div>
                 )}
@@ -1543,6 +1576,11 @@ export default function SpaceScanner({
                               )}
                               <div className="text-[14px] font-semibold">{r.title}</div>
                               <div className="mt-0.5 text-[12px] text-text-secondary">{r.summary}</div>
+                              {r.principle && (
+                                <div className="mt-1 text-[11px] text-text-secondary/80">
+                                  빌린 원리 · {r.principle}
+                                </div>
+                              )}
                             </button>
                             {on && (
                               <div className="mt-2 flex flex-col gap-2 text-[12px]">
