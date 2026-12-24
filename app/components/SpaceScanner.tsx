@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useIdea } from "../state/IdeaContext";
 import { apiPath } from "@/lib/apiPath";
-import { itemKey, type Spot, type SpotDetail } from "@/lib/spaceScan";
+import { itemKey, type SketchPt, type SketchShape, type Spot, type SpotDetail } from "@/lib/spaceScan";
+import SpaceSketch from "./SpaceSketch";
 
 // 공간 모드 (라이브): 하고 싶은 일 → 카메라 화면 하나에서 끝난다.
 //
@@ -59,6 +60,9 @@ type Placed = {
   delay: number;
 };
 type Selected = { sceneId: number; spot: Spot };
+// 스케치를 그릴 장면 상자가 지금 화면 어디에 있는지(추적으로 옮긴 위치).
+type SceneBox = { left: number; top: number; w: number; h: number; ok: boolean };
+type SketchState = { shapes: SketchShape[] } | "loading" | "error";
 type PinPos = {
   key: string;
   name: string;
@@ -78,6 +82,7 @@ type Result = {
   uses: string[];
   core?: string[];
   principle?: string;
+  need?: string;
   buy: string[];
   caution: string;
 };
@@ -402,6 +407,10 @@ export default function SpaceScanner({
   const [resultsOpen, setResultsOpen] = useState(false);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
   const [goalEdit, setGoalEdit] = useState<string | null>(null);
+  // 해결책 스케치: 결과별(results.at:번호) 그림, 그 장면 상자 위치
+  const [sketches, setSketches] = useState<Record<string, SketchState>>({});
+  const [sketchBox, setSketchBox] = useState<SceneBox | null>(null);
+  const sketchSceneRef = useRef<number | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   // 추적 루프가 읽는 "눈여겨볼 점들"
@@ -441,6 +450,9 @@ export default function SpaceScanner({
     setResultsOpen(false);
     setActiveIdx(null);
     setGoalEdit(null);
+    setSketches({});
+    setSketchBox(null);
+    sketchSceneRef.current = null;
     autoRanRef.current = false;
     suggestedCountRef.current = 0;
     tracksRef.current = new Map();
@@ -714,6 +726,16 @@ export default function SpaceScanner({
       }
       setPins(nextPins);
 
+      // 스케치 장면 상자: 점과 같은 변환으로 장면 전체를 옮긴다.
+      const skId = sketchSceneRef.current;
+      const skTrack = skId !== null ? tracksRef.current.get(skId) : undefined;
+      if (skId === null || !skTrack) setSketchBox(null);
+      else {
+        const w = v.videoWidth * k;
+        const h = v.videoHeight * k;
+        setSketchBox({ left: ox - skTrack.sx * w, top: oy - skTrack.sy * h, w, h, ok: skTrack.ok });
+      }
+
       const reading = list.filter((s) => s.status === "reading");
       setLostReading(
         reading.length > 0 && reading.every((s) => !tracksRef.current.get(s.id)?.ok),
@@ -884,6 +906,75 @@ export default function SpaceScanner({
     : activeResult
       ? activeResult.uses.map((r) => spotByRef.get(r)).filter((x): x is Selected => Boolean(x))
       : [];
+  // 스케치: 고른 해결책의 재료가 가장 많이 들어 있는 장면에 그린다.
+  const sketchKey = activeResult && results?.at ? `${results.at}:${activeIdx}` : null;
+  let sketchSceneId: number | null = null;
+  if (activeResult) {
+    const count = new Map<number, number>();
+    for (const r of activeResult.uses) {
+      const sel = spotByRef.get(r);
+      if (sel) count.set(sel.sceneId, (count.get(sel.sceneId) ?? 0) + 1);
+    }
+    let best = 0;
+    count.forEach((c, id) => {
+      if (c > best || (c === best && sketchSceneId !== null && id > sketchSceneId)) {
+        best = c;
+        sketchSceneId = id;
+      }
+    });
+  }
+  sketchSceneRef.current = sketchSceneId;
+  const sketch = sketchKey ? sketches[sketchKey] : undefined;
+  const sketchShapes = sketch && typeof sketch === "object" ? sketch.shapes : null;
+  const resolveIn = (sceneId: number | null) => (ref: string): SketchPt | null => {
+    const sel = spotByRef.get(ref);
+    return sel && sel.sceneId === sceneId ? [sel.spot.x, sel.spot.y] : null;
+  };
+
+  // 해결책을 고르면 그 장면 사진 위에 그릴 그림을 받아 온다(결과마다 한 번).
+  useEffect(() => {
+    if (!sketchKey || !activeResult || sketchSceneId === null) return;
+    if (sketches[sketchKey] && sketches[sketchKey] !== "error") return;
+    const scene = scenesRef.current.find((s) => s.id === sketchSceneId);
+    if (!scene) return;
+    const session = sessionRef.current;
+    const key = sketchKey;
+    const uses = new Set(activeResult.uses);
+    setSketches((m) => ({ ...m, [key]: "loading" }));
+    fetch(apiPath("/api/space-sketch"), {
+      method: "POST",
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        image: { mediaType: "image/jpeg", data: scene.dataUrl },
+        solution: {
+          title: activeResult.title,
+          summary: activeResult.summary,
+          need: activeResult.need,
+          steps: activeResult.steps,
+        },
+        items: scene.spots.map((sp) => {
+          const ref = refOf(scene.id, sp);
+          return {
+            ref,
+            name: sp.kind === "cond" ? `[${sp.name}] ${sp.detail ?? ""}`.trim() : sp.name,
+            x: sp.x,
+            y: sp.y,
+            use: uses.has(ref),
+          };
+        }),
+      }),
+    })
+      .then(async (res) => {
+        const json = await res.json();
+        if (!res.ok || !Array.isArray(json.shapes)) throw new Error(json.error);
+        if (session === sessionRef.current) setSketches((m) => ({ ...m, [key]: { shapes: json.shapes } }));
+      })
+      .catch(() => {
+        if (session === sessionRef.current) setSketches((m) => ({ ...m, [key]: "error" }));
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sketchKey, sketchSceneId]);
+
   // 찾은 것(이름 겹침 없이) 개수
   const uniqueItemCount = new Set(
     scenes.flatMap((s) => s.spots.filter((p) => p.kind === "item").map((p) => itemKey(p.name))),
@@ -923,6 +1014,10 @@ export default function SpaceScanner({
           : `${tray.length}개 골랐어요 · 아래 '조합하기'`,
       tone: "busy",
     };
+  else if (activeResult && !resultsOpen && !selected && sketch === "loading")
+    status = { text: "아이디어를 화면에 그리는 중…", tone: "busy" };
+  else if (activeResult && !resultsOpen && !selected && sketchShapes && sketchBox && !sketchBox.ok)
+    status = { text: "그림은 왼쪽 위 장면에 · 그 자리를 비추면 화면에 그려져요", tone: "busy" };
   else if (
     results?.status === "done" &&
     !resultsOpen &&
@@ -1105,6 +1200,22 @@ export default function SpaceScanner({
             </div>
           )}
 
+          {/* 해결책 스케치: 장면이 지금 화면과 맞으면 카메라 위에 바로 */}
+          {!guideOpen && !selected && sketchShapes && sketchBox?.ok && sketchKey && (
+            <div
+              className="pointer-events-none absolute"
+              style={{
+                left: sketchBox.left,
+                top: sketchBox.top,
+                width: sketchBox.w,
+                height: sketchBox.h,
+                transition: "left 0.12s linear, top 0.12s linear",
+              }}
+            >
+              <SpaceSketch key={sketchKey} shapes={sketchShapes} resolve={resolveIn(sketchSceneId)} />
+            </div>
+          )}
+
           {/* 찾은 점들 */}
           {!guideOpen &&
             placed.map((p) => (
@@ -1147,29 +1258,60 @@ export default function SpaceScanner({
                 </div>
               ))}
 
-          {/* 고른 물건의 원래 장면: 화면이 안 맞아도 여기서 정확한 위치를 본다 */}
-          {!guideOpen && selected && (() => {
-            const sc = scenes.find((s) => s.id === selected.sceneId);
+          {/* 장면 미리보기(왼쪽 위): 고른 물건의 장면 > 스케치 장면 > 마지막 장면.
+              화면이 안 맞아도 여기서 점과 그림을 정확한 자리로 본다. */}
+          {!guideOpen && photoScene === null && !listOpen && (() => {
+            const id =
+              selected?.sceneId ??
+              sketchSceneId ??
+              [...scenes].reverse().find((x) => x.status === "done" && x.spots.length)?.id;
+            const sc = id === undefined || id === null ? null : scenes.find((x) => x.id === id);
             if (!sc) return null;
+            const showSketch = !selected && sc.id === sketchSceneId && sketchShapes && sketchKey;
             return (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
                   setPhotoScene(sc.id);
                 }}
-                className="absolute left-3 top-14 w-28 overflow-hidden rounded-lg ring-2 ring-white/80 shadow-lg"
-                aria-label="원래 장면 크게 보기"
+                className={`absolute left-3 top-14 overflow-hidden rounded-lg shadow-lg ring-2 ${
+                  showSketch ? "w-36 ring-white" : "w-28 ring-white/70"
+                }`}
+                aria-label="장면 크게 보기"
               >
                 <div className="relative">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={sc.dataUrl} alt="" className="block w-full" />
-                  <span
-                    className="absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent-blue ring-2 ring-white"
-                    style={{ left: `${selected.spot.x * 100}%`, top: `${selected.spot.y * 100}%` }}
-                  />
+                  {sc.spots.map((sp) => {
+                    const ref = refOf(sc.id, sp);
+                    const isSel = selected?.sceneId === sc.id && selected.spot.id === sp.id;
+                    const isLit = litRefs.has(ref);
+                    return (
+                      <span
+                        key={sp.id}
+                        className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full ${
+                          isSel
+                            ? "h-3 w-3 bg-accent-blue ring-2 ring-white"
+                            : isLit
+                              ? "h-2 w-2 bg-accent-blue ring-1 ring-white"
+                              : "h-1.5 w-1.5 bg-white/90 shadow-[0_0_0_1px_rgba(0,0,0,0.5)]"
+                        }`}
+                        style={{ left: `${sp.x * 100}%`, top: `${sp.y * 100}%` }}
+                      />
+                    );
+                  })}
+                  {showSketch && (
+                    <SpaceSketch
+                      key={`mini-${sketchKey}`}
+                      shapes={sketchShapes}
+                      resolve={resolveIn(sc.id)}
+                      compact
+                    />
+                  )}
                 </div>
-                <div className="bg-black/70 px-1.5 py-0.5 text-[10px] text-white">
-                  장면 {sc.id + 1} · 눌러서 크게
+                <div className="bg-black/70 px-1.5 py-0.5 text-left text-[10px] text-white">
+                  장면 {sc.id + 1}
+                  {showSketch ? " · 그림" : ""} · 눌러서 크게
                 </div>
               </button>
             );
@@ -1575,6 +1717,9 @@ export default function SpaceScanner({
                                 </div>
                               )}
                               <div className="text-[14px] font-semibold">{r.title}</div>
+                              {r.need && (
+                                <div className="mt-0.5 text-[11px] text-text-secondary/80">이럴 때 · {r.need}</div>
+                              )}
                               <div className="mt-0.5 text-[12px] text-text-secondary">{r.summary}</div>
                               {r.principle && (
                                 <div className="mt-1 text-[11px] text-text-secondary/80">
@@ -1618,7 +1763,7 @@ export default function SpaceScanner({
                                   onClick={() => setResultsOpen(false)}
                                   className="mt-1 h-9 rounded-lg bg-accent-blue text-[12px] font-semibold text-black"
                                 >
-                                  카메라에서 재료 보기
+                                  카메라 위에 그림으로 보기
                                 </button>
                               </div>
                             )}
@@ -1695,7 +1840,10 @@ export default function SpaceScanner({
                 className="absolute inset-0 flex flex-col bg-black/95"
               >
                 <div className="flex items-center justify-between px-4 py-3">
-                  <span className="text-[14px] font-semibold">장면 {sc.id + 1}</span>
+                  <span className="min-w-0 truncate text-[14px] font-semibold">
+                    장면 {sc.id + 1}
+                    {sc.id === sketchSceneId && activeResult ? ` · ${activeResult.title}` : ""}
+                  </span>
                   <button
                     onClick={() => setPhotoScene(null)}
                     className="rounded-full bg-white/[0.1] px-3 py-1 text-[12px]"
@@ -1707,8 +1855,13 @@ export default function SpaceScanner({
                   <div className="relative">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={sc.dataUrl} alt="" className="block max-h-[70vh] max-w-full" />
+                    {sc.id === sketchSceneId && sketchShapes && sketchKey && (
+                      <SpaceSketch key={`photo-${sketchKey}`} shapes={sketchShapes} resolve={resolveIn(sc.id)} />
+                    )}
                     {sc.spots.map((spot) => {
-                      const on = selected?.sceneId === sc.id && selected.spot.id === spot.id;
+                      const on =
+                        (selected?.sceneId === sc.id && selected.spot.id === spot.id) ||
+                        (!selected && litRefs.has(refOf(sc.id, spot)));
                       return (
                         <button
                           key={spot.id}
@@ -1766,7 +1919,7 @@ export default function SpaceScanner({
                     다른 곳을 비추고 또 톡 치면 점이 쌓여요. 화면을 옮겨 점이 사라져도 아래 칩을 누르면 그 물건을 다시 띄워 줘요.
                   </GuideStep>
                   <GuideStep n={5} title="해결책 · 조합">
-                    찾은 것이 {AUTO_SUGGEST_MIN}개쯤 모이면 AI가 &ldquo;A + B로 이런 걸&rdquo; 하는 조합 아이디어를 먼저 띄워요. 하고 싶은 일을 정했으면 &lsquo;해결책 받기&rsquo;로 그 일에 맞춰 짜 줘요. &lsquo;점 조합&rsquo;을 켜고 점을 톡톡 고르면 그 점들로 직접 조합해요. 재료로 쓰는 점은 파랗게 빛나요.
+                    찾은 것이 {AUTO_SUGGEST_MIN}개쯤 모이면 AI가 &ldquo;A + B로 이런 걸&rdquo; 하는 조합 아이디어를 먼저 띄워요. 하고 싶은 일을 정했으면 &lsquo;해결책 받기&rsquo;로 그 일에 맞춰 짜 줘요. &lsquo;점 조합&rsquo;을 켜고 점을 톡톡 고르면 그 점들로 직접 조합해요. 아이디어를 고르면 재료가 파랗게 빛나고, 그 장면 위에 만드는 모습이 하얀 선으로 그려져요. 화면을 옮겨도 왼쪽 위 장면에서 다시 볼 수 있어요.
                   </GuideStep>
                 </ol>
                 <p className="mt-4 text-[12px] text-text-secondary">

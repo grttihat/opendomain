@@ -67,3 +67,14 @@ export type Spot = {
 export type SpotsResult = { spots: Spot[] };
 
 export type SpotDetail = { note: string; traits: string[] };
+
+// ── 해결책 스케치 (카메라 위 분필 그림) ───────────────────
+// 좌표는 장면 사진 기준 0~1. at/from/to 는 점 ref("장면:id") 또는 좌표.
+export type SketchPt = [number, number];
+export type SketchAnchor = string | SketchPt;
+export type SketchShape =
+  | { t: "ring"; at: SketchAnchor; r?: number; label?: string }
+  | { t: "arrow"; from: SketchAnchor; to: SketchAnchor; label?: string; dash?: boolean }
+  | { t: "path"; pts: SketchPt[]; dash?: boolean; closed?: boolean; label?: string }
+  | { t: "note"; at: SketchPt; text: string }
+  | { t: "step"; n: number; at: SketchAnchor };

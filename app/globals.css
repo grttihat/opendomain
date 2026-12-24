@@ -119,3 +119,11 @@ body.inputbar-focused main .overflow-y-auto {
   from { transform: scale(0.6); opacity: 0; }
   to { transform: scale(1); opacity: 1; }
 }
+
+/* 공간 모드: 해결책 스케치가 그어지듯 */
+@keyframes sketchdraw {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes sketchfade {
+  to { opacity: 1; }
+}
