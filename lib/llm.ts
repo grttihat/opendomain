@@ -204,10 +204,12 @@ async function callAnthropic(params: CallLLMParams): Promise<string> {
   // Haiku 5.5 rejects non-default temperature and thinks by default;
   // keep thinking light so cost and latency stay low.
   const isHaiku55 = model.startsWith("claude-haiku-5-5");
+  // 5-generation models reject non-default sampling params; steer with effort.
+  const isGen5 = /^claude-(haiku-5|sonnet-5|opus-5|fable-5|mythos-5)/.test(model);
   const body = {
     model,
-    max_tokens: 8192,
-    ...(isHaiku55 ? { output_config: { effort: params.effort ?? "low" } } : { temperature }),
+    max_tokens: isGen5 && !isHaiku55 ? 16000 : 8192,
+    ...(isGen5 ? { output_config: { effort: params.effort ?? "low" } } : { temperature }),
     ...(isHaiku55 && params.noThinking ? { thinking: { type: "disabled" } } : {}),
     system,
     messages: nonSystem,

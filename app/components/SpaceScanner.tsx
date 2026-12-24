@@ -1484,7 +1484,7 @@ export default function SpaceScanner({
               onClick={(e) => e.stopPropagation()}
               className="absolute inset-x-0 bottom-0 flex max-h-[62%] flex-col rounded-t-2xl bg-neutral-900/95 ring-1 ring-white/10"
             >
-              <div className="flex items-start justify-between gap-3 px-4 pb-2 pt-3">
+              <div className="flex shrink-0 items-start justify-between gap-3 px-4 pb-2 pt-3">
                 <div className="min-w-0">
                   <div className="truncate text-[15px] font-semibold">
                     {results.kind === "combine"
@@ -1512,13 +1512,13 @@ export default function SpaceScanner({
               {results.kind === "solve" && !results.goalUsed && results.status !== "loading" && (
                 <button
                   onClick={() => setGoalEdit("")}
-                  className="mx-4 mb-2 rounded-xl bg-accent-blue/15 px-3 py-2 text-left text-[12px] text-accent-blue ring-1 ring-accent-blue/40"
+                  className="mx-4 mb-2 shrink-0 rounded-xl bg-accent-blue/15 px-3 py-2 text-left text-[12px] text-accent-blue ring-1 ring-accent-blue/40"
                 >
                   하고 싶은 일이 있나요? 적으면 그 일에 맞춰 다시 짜 드려요 →
                 </button>
               )}
               {results.kind === "solve" && !results.goalUsed && (
-                <div className="mb-2 flex gap-1.5 overflow-x-auto px-4">
+                <div className="mb-2 flex shrink-0 gap-1.5 overflow-x-auto px-4 py-0.5">
                   {FLAVORS.map((f) => {
                     const on = (results.flavor ?? null) === f.id;
                     return (
@@ -1537,7 +1537,7 @@ export default function SpaceScanner({
                 </div>
               )}
 
-              <div className="flex-1 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
                 {results.status === "loading" && (
                   <div className="flex items-center gap-2 py-6 text-[13px] text-text-secondary">
                     <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
