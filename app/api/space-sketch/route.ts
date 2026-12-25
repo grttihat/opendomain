@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { callLLM, pickProvider, type ImagePart } from "@/lib/llm";
 import { modelFor } from "@/lib/constants";
-import type { SketchAnchor, SketchPt, SketchShape } from "@/lib/spaceScan";
+import type { SketchAnchor, SketchFlowKind, SketchPt, SketchShape } from "@/lib/spaceScan";
 
 export const runtime = "nodejs";
 
@@ -12,38 +12,61 @@ export const runtime = "nodejs";
 
 const MAX_IMAGE_B64 = 2_000_000;
 const MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
-const MAX_SHAPES = 9;
+const MAX_SHAPES = 12;
 
 type InItem = { ref: string; name: string; x: number; y: number; use?: boolean };
 type Body = {
   image?: { mediaType?: string; data?: string };
-  solution?: { title?: string; summary?: string; need?: string; steps?: string[] };
+  solution?: {
+    title?: string;
+    summary?: string;
+    need?: string;
+    cause?: string;
+    principle?: string;
+    effect?: string;
+    steps?: string[];
+  };
   items?: InItem[];
+  // 이 장면에 없고 다른 곳에서 가져오는 재료 이름
+  bring?: string[];
 };
 
 type Pt = SketchPt;
 type Anchor = SketchAnchor;
 
-const SYSTEM = `너는 공간 사진 위에 아이디어를 하얀 분필로 스케치하는 디자이너다. 건축가가 사진 위에 손으로 주석을 다는 것처럼, 이 해결책이 "이 자리에서 어떻게 생기는지"를 한눈에 보이게 그린다.
+const SYSTEM = `너는 공간 사진 위에 해결책을 하얀 분필로 설명하는 건축가다. 사진만 보고도 "왜 문제가 생기고 → 무엇을 어디에 어떻게 만들면 → 어떻게 달라지는지"가 읽히는 설명 스케치를 그린다. 동그라미 몇 개로 끝내지 말고, 만들어질 물건의 모양과 원리가 보여야 한다.
 
 좌표: 사진 왼쪽 위가 [0,0], 오른쪽 아래가 [1,1]. 소수 둘째 자리까지.
-목록의 물건은 코드(s1…)로 가리킨다. 코드를 쓰면 그 물건 위치에 정확히 붙는다. 목록에 없는 자리(벽면, 창 위, 바닥 빈 곳 등)는 사진을 보고 좌표로 찍는다.
+목록의 물건은 코드(s1…)로 가리킨다. 코드를 쓰면 그 물건 위치에 정확히 붙는다. 목록에 없는 자리(창, 벽면, 틈, 바닥 빈 곳, 사람 머리 자리 등)는 사진을 보고 좌표로 찍는다.
 
 쓸 수 있는 모양:
-- {"t":"ring","at":"s1","label":"케이블 고리"} — 쓰는 물건을 손그림 동그라미로. r(반지름, 0.03~0.15)로 크기를 사진 속 물건 크기에 맞춘다.
-- {"t":"arrow","from":"s2","to":"s1","label":"걸기"} — 옮기기·연결·흐름(빛, 바람, 물, 소리의 방향). dash:true면 움직임.
-- {"t":"path","pts":[[x,y],...],"closed":true,"label":"종이 가리개"} — 새로 생길 것의 윤곽. 사진 속 원근(벽·창·책상 면의 기울기)에 맞춰 꼭짓점을 찍는다. 열린 선은 closed:false. dash:true면 아직 없는 것/임시.
-- {"t":"note","at":[x,y],"text":"햇빛 ↓ 30%"} — 효과나 치수를 짧게.
-- {"t":"step","n":1,"at":"s2"} — 순서 번호. 단계가 일어나는 자리에.
+- {"t":"flow","pts":[[x,y],...],"kind":"cold","label":"찬 공기"} — 원인이나 효과의 흐름. kind: cold(찬 공기)·wind(바람)·warm(따뜻한 공기)·light(빛)·water(물)·sound(소리). 실제로 흐르는 길을 따라 점 2~5개(예: 창 유리 위 → 아래로 → 머리맡으로). "blocked":true면 끝에서 막힘 표시가 붙는다(해결 뒤 막힌 흐름).
+- {"t":"path","pts":[[x,y],...],"closed":true,"hatch":true,"label":"담요 벽"} — 새로 만들어질 물건의 실제 모양. 사진 속 원근(벽·창·침대 면의 기울기)에 맞춰 꼭짓점 4~8개. hatch:true면 빗금을 채워 "여기 생기는 면"을 보여 준다. 열린 선(줄, 걸이)은 closed:false.
+- {"t":"ring","at":"s1","r":0.06,"label":"걸이로 씀"} — 이 자리에 있는 재료. r은 물건 크기에 맞춘다.
+- {"t":"bring","to":[x,y] 또는 "s1","text":"거실 담요"} — 다른 곳에서 가져오는 재료. 화면 가장자리에서 놓일 자리로 점선이 들어온다.
+- {"t":"arrow","from":"s2","to":[x,y],"label":"걸기"} — 옮기기·걸기·누르기 같은 손동작.
+- {"t":"dim","from":[x,y],"to":[x,y],"text":"40cm"} — 대략 크기·높이·간격(어림 숫자).
+- {"t":"step","n":1,"at":[x,y]} — 순서 번호.
+- {"t":"note","at":[x,y],"text":"얼굴 쪽 냉기 ↓"} — 효과 한마디.
 
-규칙 — 깔끔함이 제일 중요하다. 한눈에 읽혀야 한다.
-- 모양 4~7개. 핵심 재료는 ring(재료가 서로 가까우면 가장 중요한 2개만). 완성된 모습은 path로 하나.
-- 글자(label/text)는 전체에서 4개까지만. 10글자 이내, 생활 언어, 문장 금지. ring에 이미 물건 이름이 보이면 label은 이름 대신 "하는 일"을 쓴다("고리로 씀").
-- step은 단계가 서로 떨어진 자리에서 일어날 때만, 최대 3개. ring과 같은 물건이면 넣지 않는다.
-- 글자끼리 겹치지 않게 서로 떨어뜨린다. 사진 가장자리(0.03 안쪽)에 붙이지 않는다.
+먼저 속으로 사진을 읽는다: 원인이 시작되는 곳(창·틈·문 등)은 어디, 피해를 입는 곳(누운 얼굴 자리, 책상 앞 등)은 어디, 새로 만들 것이 그 사이 어디에 어떤 크기로 서는지. 그다음 그린다.
+
+그리는 구성(모양 6~10개):
+1. 원인 흐름: flow 하나. 시작점은 원인이 생기는 곳, 끝은 피해를 입는 곳 쪽. 해결이 그 흐름을 막는 것이면 blocked:true로 하고, 끝점을 새로 만든 면(path)의 바깥쪽 가장자리 바로 앞에 둔다. 흐름이 새로 만든 면을 뚫고 지나가게 그리지 않는다.
+2. 만드는 것: path(hatch) 하나로 완성된 모양을 크게, 원인과 피해 자리 사이 실제로 설 자리에. 그 path의 label이 해결책의 핵심 이름이다.
+3. 재료: 이 자리에 있는 재료는 ring. 다른 곳에서 가져오는 재료는 하나도 빠짐없이 각각 bring으로, to는 그 재료가 놓일 자리(대개 path 위나 가장자리).
+4. 효과: 피해를 입던 자리에 note 하나("얼굴 쪽 냉기 ↓"처럼). 해결 뒤 새로 생기는 흐름(따뜻한 공기가 머무름 등)이 핵심이면 flow 하나 더.
+5. 크기가 중요하면 dim 하나(path 가장자리를 따라).
+6. step은 손 순서가 서로 다른 자리에서 일어날 때만 최대 3개, 그 손동작이 일어나는 물건 바로 옆에. 빈 곳에 두지 않는다.
+
+깔끔함 규칙:
+- 글자(label/text)는 전체 6개까지, 각 8글자 안팎, 생활 언어. 문장 금지.
+- 글자끼리, 글자와 선이 겹치지 않게 떨어뜨린다. 사진 가장자리 0.04 안쪽에 두지 않는다(bring 제외).
 - 해결책과 상관없는 물건은 그리지 않는다.
 
 JSON으로만 답한다: {"shapes":[...]}`;
+
+const FLOW_KINDS = new Set(["cold", "wind", "warm", "light", "water", "sound"]);
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
@@ -55,6 +78,43 @@ const pt = (v: unknown): Pt | null => {
   return x === null || y === null ? null : [clamp01(x), clamp01(y)];
 };
 const short = (v: unknown, n = 14) => str(v).slice(0, n) || undefined;
+
+// 막힌 흐름이 새로 만든 면(빗금 path)을 뚫고 들어가면, 처음 닿는 자리에서 끊는다.
+function inPoly(p: Pt, poly: Pt[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i];
+    const [xj, yj] = poly[j];
+    if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function clipBlockedFlows(shapes: SketchShape[]) {
+  const walls = shapes.filter((s): s is Extract<SketchShape, { t: "path" }> => s.t === "path" && !!s.hatch);
+  if (!walls.length) return;
+  for (const s of shapes) {
+    if (s.t !== "flow" || !s.blocked) continue;
+    const out: Pt[] = [s.pts[0]];
+    let hit = false;
+    for (let i = 0; i < s.pts.length - 1 && !hit; i++) {
+      const a = s.pts[i];
+      const b = s.pts[i + 1];
+      for (let k = 1; k <= 20; k++) {
+        const q: Pt = [a[0] + ((b[0] - a[0]) * k) / 20, a[1] + ((b[1] - a[1]) * k) / 20];
+        if (walls.some((w) => inPoly(q, w.pts)) && !walls.some((w) => inPoly(s.pts[0], w.pts))) {
+          const prev: Pt = [a[0] + ((b[0] - a[0]) * (k - 1)) / 20, a[1] + ((b[1] - a[1]) * (k - 1)) / 20];
+          out.push(prev);
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) out.push(b);
+    }
+    // 너무 짧아지면(시작부터 벽) 그대로 둔다.
+    const len = out.reduce((sum, p, i) => (i ? sum + Math.hypot(p[0] - out[i - 1][0], p[1] - out[i - 1][1]) : 0), 0);
+    if (hit && out.length >= 2 && len > 0.05) s.pts = out;
+  }
+}
 
 export async function POST(req: Request) {
   const choice = pickProvider(req.headers.get("x-user-gemini-key"));
@@ -92,7 +152,10 @@ export async function POST(req: Request) {
   const user = [
     `해결책: ${title}`,
     str(sol.need) ? `이럴 때: ${str(sol.need)}` : null,
+    str(sol.cause) ? `원인: ${str(sol.cause)}` : null,
     str(sol.summary) ? `요약: ${str(sol.summary)}` : null,
+    str(sol.principle) ? `원리: ${str(sol.principle)}` : null,
+    str(sol.effect) ? `달라지는 것: ${str(sol.effect)}` : null,
     Array.isArray(sol.steps) && sol.steps.length
       ? `순서:\n${sol.steps.map((s, i) => `${i + 1}. ${str(s)}`).join("\n")}`
       : null,
@@ -102,6 +165,12 @@ export async function POST(req: Request) {
       (it) =>
         `${codeOf.get(it.ref)} · ${it.name} · [${it.x.toFixed(2)}, ${it.y.toFixed(2)}]${it.use ? " ← 이 해결책 재료" : ""}`,
     ),
+    ...(() => {
+      const bring = (Array.isArray(body.bring) ? body.bring : []).map(str).filter(Boolean).slice(0, 4);
+      return bring.length
+        ? ["", `다른 곳에서 가져오는 재료(사진에 없음 → bring으로): ${bring.join(", ")}`]
+        : [];
+    })(),
   ]
     .filter((x) => x !== null)
     .join("\n");
@@ -115,9 +184,13 @@ export async function POST(req: Request) {
     const content = await callLLM({
       provider: choice.provider,
       apiKey: choice.apiKey,
-      model: modelFor(choice.provider, "lite"),
+      // 원인·물건·흐름의 자리를 맞추려면 공간 추론이 필요해 lite보다 한 단계 위.
+      // SPACE_SKETCH_MODEL로 Anthropic 모델만 바꿀 수 있다.
+      model:
+        choice.provider === "anthropic" && process.env.SPACE_SKETCH_MODEL
+          ? process.env.SPACE_SKETCH_MODEL
+          : modelFor(choice.provider, "flash"),
       effort: "low",
-      noThinking: true,
       temperature: 0.4,
       messages: [
         { role: "system", content: SYSTEM },
@@ -142,8 +215,37 @@ export async function POST(req: Request) {
         if (from && to) shapes.push({ t: "arrow", from, to, label: short(o.label), dash: o.dash === true });
       } else if (o.t === "path") {
         const pts = (Array.isArray(o.pts) ? o.pts : []).map(pt).filter((p): p is Pt => Boolean(p)).slice(0, 12);
+        if (pts.length >= 2) {
+          const closed = o.closed === true;
+          shapes.push({
+            t: "path",
+            pts,
+            dash: o.dash === true,
+            closed,
+            hatch: closed && pts.length >= 3 && o.hatch === true,
+            label: short(o.label),
+          });
+        }
+      } else if (o.t === "flow") {
+        const pts = (Array.isArray(o.pts) ? o.pts : []).map(pt).filter((p): p is Pt => Boolean(p)).slice(0, 6);
+        const kind = str(o.kind);
         if (pts.length >= 2)
-          shapes.push({ t: "path", pts, dash: o.dash === true, closed: o.closed === true, label: short(o.label) });
+          shapes.push({
+            t: "flow",
+            pts,
+            kind: (FLOW_KINDS.has(kind) ? kind : "wind") as SketchFlowKind,
+            blocked: o.blocked === true,
+            label: short(o.label),
+          });
+      } else if (o.t === "bring") {
+        const to = anchor(o.to);
+        const text = short(o.text, 12);
+        if (to && text) shapes.push({ t: "bring", to, text });
+      } else if (o.t === "dim") {
+        const from = pt(o.from);
+        const to = pt(o.to);
+        const text = short(o.text, 8);
+        if (from && to && text) shapes.push({ t: "dim", from, to, text });
       } else if (o.t === "note") {
         const at = pt(o.at);
         const text = short(o.text, 16);
@@ -156,6 +258,7 @@ export async function POST(req: Request) {
       if (shapes.length >= MAX_SHAPES) break;
     }
     if (!shapes.length) throw new Error("그림을 못 만들었어요");
+    clipBlockedFlows(shapes);
     return NextResponse.json({ shapes });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

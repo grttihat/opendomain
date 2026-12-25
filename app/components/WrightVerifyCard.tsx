@@ -128,7 +128,6 @@ export default function WrightVerifyCard({
 
   const rows = orderedReqs.map((r) => ({ r, cur: current(r) }));
   const okCount = rows.filter((x) => !x.cur.blocked).length;
-  const checkCount = rows.length - okCount;
 
   const reqNames = new Set(report.requirements.map((r) => r.name));
   const cardCombines = combinedIdeas.filter(
@@ -178,58 +177,74 @@ export default function WrightVerifyCard({
 
         {rows.length > 0 && (
           <>
+            {/* 블록 머리: [증명] · 실제로 되려면? · 채운 부품 수 */}
             <div className="mt-3.5 flex items-center gap-2">
+              <span className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-white ring-1 ring-inset ring-white/60">
+                증명
+              </span>
               <span className="flex-1 text-[12px] font-bold text-[#d4d4d4] md:text-[11px]">
                 실제로 되려면?
               </span>
-              <span className="text-[12px] text-[#a7f3d0] md:text-[11px]">
-                해결책 {okCount}
-                {checkCount > 0 ? ` · 확인 필요 ${checkCount}` : ""}
+              <span className="text-[12px] text-[#a0a0a0] md:text-[11px]">
+                부품 {okCount} / {rows.length}
               </span>
             </div>
-            <div className="mt-1 flex flex-col">
+            <div className="mt-2 flex flex-col gap-1.5">
               {rows.map(({ r, cur }) => {
                 const on = sheetReq === r.id;
+                const empty = cur.blocked;
                 return (
                   <button
                     key={r.id}
                     type="button"
                     onClick={() => (on ? closeSheet() : openSheet(r))}
-                    className={`flex items-center gap-2 text-left ${
-                      on
-                        ? "-mx-2 rounded-[10px] bg-white/[0.07] px-2 py-2.5"
-                        : "border-b border-white/[0.08] py-2.5"
+                    aria-label={`${r.name} 해결책 고르기`}
+                    className={`flex min-h-[44px] items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left ${
+                      empty
+                        ? "border-[1.5px] border-dashed border-white/60"
+                        : on
+                          ? "bg-white/[0.12] ring-1 ring-inset ring-white/50"
+                          : "bg-white/[0.06]"
                     }`}
                   >
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-[14px] font-bold text-text-primary md:text-[12px]">
-                        {r.name}
-                      </span>
-                      <span className="flex min-w-0 items-center gap-1 text-[15.5px] leading-[22px] md:text-[12.5px] md:leading-[18px]">
-                        <span className="min-w-0 truncate">
-                          {cur.solution ? (
-                            <>
-                              {cur.domain && <span className="text-[#9a9a9a]">{cur.domain} · </span>}
-                              <span className="font-medium text-text-primary">{cur.solution}</span>
-                            </>
-                          ) : (
-                            <span className="text-[#6b6b6b]">아직 없음</span>
-                          )}
-                        </span>
-                        <span className="shrink-0 text-[13px] text-[#e5e5e5] md:text-[11px]">
-                          {on ? "▴" : "▾"}
-                        </span>
-                      </span>
-                    </div>
-                    {cur.blocked ? (
-                      <span className="shrink-0 rounded-full bg-amber-400/15 px-2.5 py-1 text-[11.5px] font-bold text-amber-200 md:text-[10px]">
-                        확인 필요
-                      </span>
+                    {empty ? (
+                      <span aria-hidden className="h-[18px] w-[18px] shrink-0 rounded-full ring-[1.5px] ring-inset ring-white" />
                     ) : (
-                      <span className="shrink-0 rounded-full bg-emerald-400/15 px-2.5 py-1 text-[11.5px] text-emerald-200 md:text-[10px]">
-                        해결책 있음
+                      <span
+                        aria-hidden
+                        className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-white text-[11px] font-bold text-black"
+                      >
+                        ✓
                       </span>
                     )}
+                    <span
+                      className={`w-[88px] shrink-0 text-[12.5px] leading-[17px] md:w-[80px] md:text-[11.5px] ${
+                        empty ? "font-semibold text-white" : "text-[#a0a0a0]"
+                      }`}
+                    >
+                      {r.name}
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      {cur.solution ? (
+                        <>
+                          {cur.domain && (
+                            <span className="truncate text-[11px] text-[#8a8a8a] md:text-[10px]">{cur.domain}</span>
+                          )}
+                          <span
+                            className={`line-clamp-2 text-[13.5px] leading-[19px] md:text-[12px] md:leading-[17px] ${
+                              empty ? "text-[#a0a0a0]" : "font-medium text-text-primary"
+                            }`}
+                          >
+                            {cur.solution}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-[12.5px] text-[#a0a0a0] md:text-[11.5px]">비어 있음 · 눌러서 채우기</span>
+                      )}
+                      {empty && cur.solution && (
+                        <span className="text-[11px] text-[#a0a0a0] md:text-[10px]">확인 필요 · 눌러서 바꾸기</span>
+                      )}
+                    </span>
                   </button>
                 );
               })}

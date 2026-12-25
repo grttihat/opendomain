@@ -75,6 +75,13 @@ export type SketchAnchor = string | SketchPt;
 export type SketchShape =
   | { t: "ring"; at: SketchAnchor; r?: number; label?: string }
   | { t: "arrow"; from: SketchAnchor; to: SketchAnchor; label?: string; dash?: boolean }
-  | { t: "path"; pts: SketchPt[]; dash?: boolean; closed?: boolean; label?: string }
+  | { t: "path"; pts: SketchPt[]; dash?: boolean; closed?: boolean; hatch?: boolean; label?: string }
   | { t: "note"; at: SketchPt; text: string }
-  | { t: "step"; n: number; at: SketchAnchor };
+  | { t: "step"; n: number; at: SketchAnchor }
+  // 원인·효과의 흐름(찬 공기, 바람, 빛, 물, 소리, 열). blocked면 끝에서 막힌다.
+  | { t: "flow"; pts: SketchPt[]; kind: SketchFlowKind; blocked?: boolean; label?: string }
+  // 다른 곳에서 가져오는 재료: 화면 가장자리에서 놓일 자리로.
+  | { t: "bring"; to: SketchAnchor; text: string }
+  // 치수선
+  | { t: "dim"; from: SketchPt; to: SketchPt; text: string };
+export type SketchFlowKind = "cold" | "wind" | "warm" | "light" | "water" | "sound";

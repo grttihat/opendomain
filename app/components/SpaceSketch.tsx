@@ -81,9 +81,43 @@ function wobblyRing(c: P, rx: number, ry: number, rand: () => number): string {
   return d;
 }
 
+// 꺾은선을 따라 물결치는 선(흐름 표시). shift = 선 옆으로 평행 이동.
+function wavyAlong(pts: P[], amp: number, wave: number, shift: number, phase: number): { d: string; end: P; endAng: number } {
+  const dense: P[] = [];
+  let dist = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const nx = -(b.y - a.y) / len;
+    const ny = (b.x - a.x) / len;
+    const n = Math.max(2, Math.round(len / 4));
+    for (let j = 0; j < n; j++) {
+      const t = j / n;
+      const off = shift + Math.sin(((dist + len * t) / wave) * Math.PI * 2 + phase) * amp;
+      dense.push({ x: a.x + (b.x - a.x) * t + nx * off, y: a.y + (b.y - a.y) * t + ny * off });
+    }
+    dist += len;
+  }
+  const a = pts[pts.length - 2];
+  const b = pts[pts.length - 1];
+  const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const end = { x: b.x + (-(b.y - a.y) / len) * shift, y: b.y + ((b.x - a.x) / len) * shift };
+  dense.push(end);
+  let d = `M${dense[0].x.toFixed(1)},${dense[0].y.toFixed(1)}`;
+  for (let i = 1; i < dense.length; i++) d += ` L${dense[i].x.toFixed(1)},${dense[i].y.toFixed(1)}`;
+  return { d, end, endAng: Math.atan2(b.y - a.y, b.x - a.x) };
+}
+
+function head(p: P, ang: number, hl: number): string {
+  const h1 = { x: p.x - Math.cos(ang - 0.45) * hl, y: p.y - Math.sin(ang - 0.45) * hl };
+  const h2 = { x: p.x - Math.cos(ang + 0.45) * hl, y: p.y - Math.sin(ang + 0.45) * hl };
+  return `M${h1.x.toFixed(1)},${h1.y.toFixed(1)} L${p.x.toFixed(1)},${p.y.toFixed(1)} L${h2.x.toFixed(1)},${h2.y.toFixed(1)}`;
+}
+
 type Drawn = {
-  paths: { d: string; dash?: boolean; faint?: boolean }[];
-  labels: { x: number; y: number; text: string; anchor?: "start" | "middle" | "end" }[];
+  paths: { d: string; dash?: boolean; faint?: boolean; hatch?: boolean }[];
+  labels: { x: number; y: number; text: string; anchor?: "start" | "middle" | "end"; boxed?: boolean }[];
   badge?: { x: number; y: number; n: number };
 };
 
@@ -156,8 +190,68 @@ export default function SpaceSketch({ shapes, resolve, compact = false, animate 
         const h2 = { x: p1.x - Math.cos(ang + 0.45) * hl, y: p1.y - Math.sin(ang + 0.45) * hl };
         out.paths.push({ d: `M${h1.x.toFixed(1)},${h1.y.toFixed(1)} L${p1.x.toFixed(1)},${p1.y.toFixed(1)} L${h2.x.toFixed(1)},${h2.y.toFixed(1)}` });
         if (sh.label) out.labels.push({ ...clampLabel(mid.x, mid.y - 8), text: sh.label });
+      } else if (sh.t === "flow") {
+        const pts = sh.pts.map(toPx);
+        const light = sh.kind === "light";
+        const lines = compact ? [0] : [-9, 0, 9];
+        const hl = compact ? 3.5 : Math.max(7, s / 55);
+        lines.forEach((shift, k) => {
+          const amp2 = light ? 0 : compact ? 1.2 : 3.2;
+          const wave = sh.kind === "warm" ? 12 : 22;
+          const wl = wavyAlong(pts, amp2, wave, shift, k * 1.7);
+          out.paths.push({ d: wl.d, dash: light, faint: k !== 1 && lines.length > 1 });
+          if (!sh.blocked) out.paths.push({ d: head(wl.end, wl.endAng, hl), faint: k !== 1 && lines.length > 1 });
+        });
+        if (sh.blocked) {
+          // 끝에 막힘: 흐름을 가로지르는 굵은 막대
+          const a = pts[pts.length - 2];
+          const b = pts[pts.length - 1];
+          const ang = Math.atan2(b.y - a.y, b.x - a.x);
+          const half = compact ? 5 : 18;
+          const px = Math.cos(ang + Math.PI / 2) * half;
+          const py = Math.sin(ang + Math.PI / 2) * half;
+          out.paths.push({ d: wobblyPath([{ x: b.x - px, y: b.y - py }, { x: b.x + px, y: b.y + py }], amp * 0.5, rand) });
+          out.paths.push({ d: wobblyPath([{ x: b.x - px * 0.9 + Math.cos(ang) * 3, y: b.y - py * 0.9 + Math.sin(ang) * 3 }, { x: b.x + px * 0.9 + Math.cos(ang) * 3, y: b.y + py * 0.9 + Math.sin(ang) * 3 }], amp * 0.5, rand) });
+        }
+        if (sh.label) {
+          const p0 = pts[0];
+          out.labels.push({ ...clampLabel(p0.x, p0.y - 14), text: sh.label });
+        }
+      } else if (sh.t === "bring") {
+        const c = at(sh.to);
+        if (!c) return;
+        // 가장 가까운 가장자리에서 들어온다
+        const edges = [
+          { d: c.p.x, p: { x: 10, y: c.p.y } },
+          { d: w - c.p.x, p: { x: w - 10, y: c.p.y } },
+          { d: c.p.y, p: { x: c.p.x, y: 26 } },
+          { d: h - c.p.y, p: { x: c.p.x, y: h - 10 } },
+        ].sort((a, b) => a.d - b.d);
+        const from = edges[0].p;
+        const dx = c.p.x - from.x;
+        const dy = c.p.y - from.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const gap = c.isItem ? (compact ? 4 : 18) : compact ? 2 : 6;
+        const end = { x: c.p.x - (dx / len) * gap, y: c.p.y - (dy / len) * gap };
+        const start = { x: from.x + (dx / len) * (compact ? 6 : 30), y: from.y + (dy / len) * (compact ? 6 : 30) };
+        out.paths.push({ d: wobblyPath([start, end], amp * 0.6, rand), dash: true });
+        out.paths.push({ d: head(end, Math.atan2(dy, dx), compact ? 4 : Math.max(9, s / 40)) });
+        const lx = Math.min(Math.max(from.x, 40), w - 40);
+        const ly = Math.min(Math.max(from.y + (edges[0].p.y >= h - 10 ? -8 : 6), 20), h - 10);
+        out.labels.push({ x: lx, y: ly, text: `+ ${sh.text}`, boxed: true });
+      } else if (sh.t === "dim") {
+        const a = toPx(sh.from);
+        const b = toPx(sh.to);
+        const ang = Math.atan2(b.y - a.y, b.x - a.x);
+        const tx = Math.cos(ang + Math.PI / 2) * (compact ? 3 : 7);
+        const ty = Math.sin(ang + Math.PI / 2) * (compact ? 3 : 7);
+        out.paths.push({ d: `M${a.x.toFixed(1)},${a.y.toFixed(1)} L${b.x.toFixed(1)},${b.y.toFixed(1)}`, faint: true });
+        out.paths.push({ d: `M${(a.x - tx).toFixed(1)},${(a.y - ty).toFixed(1)} L${(a.x + tx).toFixed(1)},${(a.y + ty).toFixed(1)} M${(b.x - tx).toFixed(1)},${(b.y - ty).toFixed(1)} L${(b.x + tx).toFixed(1)},${(b.y + ty).toFixed(1)}` });
+        const mid = { x: (a.x + b.x) / 2 + tx * 2.2, y: (a.y + b.y) / 2 + ty * 2.2 + 4 };
+        out.labels.push({ ...clampLabel(mid.x, mid.y), text: sh.text });
       } else if (sh.t === "path") {
         const pts = sh.pts.map(toPx);
+        if (sh.hatch && !compact) out.paths.push({ d: wobblyPath(pts, 0, rand, true), hatch: true });
         out.paths.push({ d: wobblyPath(pts, amp, rand, sh.closed), dash: sh.dash });
         if (!compact && !sh.dash) out.paths.push({ d: wobblyPath(pts, amp, rand, sh.closed), faint: true });
         if (sh.label) {
@@ -214,13 +308,25 @@ export default function SpaceSketch({ shapes, resolve, compact = false, animate 
             <filter id="chalkglow" x="-20%" y="-20%" width="140%" height="140%">
               <feDropShadow dx="0" dy="0" stdDeviation="1.2" floodColor="#000" floodOpacity="0.55" />
             </filter>
+            <pattern id="chalkhatch" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(38)">
+              <line x1="0" y1="0" x2="0" y2="9" stroke="white" strokeWidth="1.3" strokeOpacity="0.55" />
+            </pattern>
           </defs>
           <g filter={compact ? undefined : "url(#chalkglow)"}>
             {drawn.map((dr, i) => {
               const delay = animate ? i * 0.28 : 0;
               return (
                 <g key={i}>
-                  {dr.paths.map((p, j) => (
+                  {dr.paths.map((p, j) =>
+                    p.hatch ? (
+                      <path
+                        key={j}
+                        d={p.d}
+                        fill="url(#chalkhatch)"
+                        stroke="none"
+                        style={animate ? { opacity: 0, animation: `sketchfade 0.6s ease-out ${delay + 0.4}s forwards` } : undefined}
+                      />
+                    ) : (
                     <path
                       key={j}
                       d={p.d}
@@ -245,7 +351,8 @@ export default function SpaceSketch({ shapes, resolve, compact = false, animate 
                               : undefined,
                           })}
                     />
-                  ))}
+                    ),
+                  )}
                   {dr.badge && (
                     <g
                       style={animate ? { opacity: 0, animation: `sketchfade 0.4s ease-out ${delay}s forwards` } : undefined}
@@ -266,7 +373,33 @@ export default function SpaceSketch({ shapes, resolve, compact = false, animate 
                     </g>
                   )}
                   {!compact &&
-                    dr.labels.map((l, j) => (
+                    dr.labels.map((l, j) =>
+                      l.boxed ? (
+                        // 가져오는 재료: 흰 테두리 꼬리표
+                        <g
+                          key={`l${j}`}
+                          style={
+                            animate
+                              ? { opacity: 0, animation: `sketchfade 0.4s ease-out ${delay + 0.2}s forwards` }
+                              : undefined
+                          }
+                        >
+                          <rect
+                            x={l.x - (l.text.length * 12 * 0.92) / 2 - 7}
+                            y={l.y - 13}
+                            width={l.text.length * 12 * 0.92 + 14}
+                            height={21}
+                            rx={10.5}
+                            fill="rgba(0,0,0,0.6)"
+                            stroke="white"
+                            strokeWidth={1.4}
+                            strokeDasharray="4 3"
+                          />
+                          <text x={l.x} y={l.y + 2} textAnchor="middle" fontSize={12} fontWeight={700} fill="white">
+                            {l.text}
+                          </text>
+                        </g>
+                      ) : (
                       <text
                         key={`l${j}`}
                         x={l.x}
@@ -286,7 +419,8 @@ export default function SpaceSketch({ shapes, resolve, compact = false, animate 
                       >
                         {l.text}
                       </text>
-                    ))}
+                      ),
+                    )}
                 </g>
               );
             })}

@@ -49,6 +49,8 @@ type Scene = {
   spots: Spot[];
   doneAt: number;
   error?: string;
+  // 사진첩에서 고른 사진: 카메라 화면과 추적하지 않고 크게 보기에서만 점을 띄운다.
+  album?: boolean;
 };
 type TrackState = { cx: number; cy: number; sx: number; sy: number; ok: boolean; lastFull: number };
 type Placed = {
@@ -83,9 +85,14 @@ type Result = {
   core?: string[];
   principle?: string;
   need?: string;
+  cause?: string;
+  effect?: string;
   buy: string[];
   caution: string;
+  tag?: string; // 재료 상관없이: 확실 · 간단 · 발상
 };
+// have = 찾은 재료로, free = 재료 상관없이
+type Scope = "have" | "free";
 type Results = {
   kind: "solve" | "combine";
   status: "loading" | "done" | "error";
@@ -96,7 +103,15 @@ type Results = {
   auto?: boolean; // 주제 없이 둘러볼 때 AI가 먼저 만든 제안
   at?: number;
   flavor?: Flavor | null;
+  scope?: Scope;
+  hint?: string; // 해결 조건·사고확장에서 고른 방향
+  // 찾은 재료로는 안 될 때 그 이유(재료 상관없는 결과에 함께 보여 준다)
+  noFit?: string;
 };
+type Partner = { ref: string; why: string; idea: string };
+// 해결 조건: 재료보다 먼저 세우는 원리 방향
+type NeedCond = { id: string; name: string; science: string; criteria: string[]; materials: string[]; found: string[] };
+type Angle = { field: string; borrow: string; idea: string };
 // 하고 싶은 일이 없을 때 제안 종류. null = 섞어서.
 type Flavor = "invent" | "fix" | "play" | "space";
 const FLAVORS: { id: Flavor | null; label: string }[] = [
@@ -226,6 +241,32 @@ function cropAround(dataUrl: string, x: number, y: number): Promise<string | nul
     };
     img.onerror = () => resolve(null);
     img.src = dataUrl;
+  });
+}
+
+// 사진첩 파일 → 긴 변 1024px JPEG + 썸네일용 캔버스.
+function loadAlbumImage(file: File): Promise<{ dataUrl: string; canvas: HTMLCanvasElement } | null> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const long = Math.max(img.naturalWidth, img.naturalHeight);
+      if (!long) return resolve(null);
+      const scale = Math.min(1, 1024 / long);
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.naturalWidth * scale);
+      c.height = Math.round(img.naturalHeight * scale);
+      const ctx = c.getContext("2d");
+      if (!ctx) return resolve(null);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      resolve({ dataUrl: c.toDataURL("image/jpeg", 0.72), canvas: c });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    img.src = url;
   });
 }
 
@@ -401,6 +442,26 @@ export default function SpaceScanner({
   // exact=false면 추적을 놓쳐서 마지막으로 알던 위치로 "대략" 찍은 것.
   const [pins, setPins] = useState<PinPos[]>([]);
   const [photoScene, setPhotoScene] = useState<number | null>(null);
+  // 고칠 곳: 사용자가 정한 장면. 다른 장면의 물건은 가져다 쓰는 재료가 된다.
+  const [targetScene, setTargetScene] = useState<number | null>(null);
+  // 해결책 두 갈래(있는 재료로 / 재료 상관없이)를 오갈 때 다시 부르지 않게.
+  const resultsCacheRef = useRef<{ have?: Results; free?: Results; noFit?: string }>({});
+  // 작업대에 하나만 올렸을 때 그와 맞물릴 짝 추천(기준 조각 key별).
+  const [partners, setPartners] = useState<{ key: string; status: "loading" | "done" | "error"; list: Partner[] } | null>(
+    null,
+  );
+  // 해결 조건 시트: 문제 → 원리 방향과 만족 조건(재료는 부가).
+  const [needs, setNeeds] = useState<{
+    goal: string;
+    status: "loading" | "done" | "error";
+    list: NeedCond[];
+    error?: string;
+  } | null>(null);
+  const [needsOpen, setNeedsOpen] = useState(false);
+  // 조건에 맞는 물건을 마지막으로 맞춰 본 때의 찾은 개수
+  const matchedCountRef = useRef(0);
+  // 조건별 사고확장(다른 분야에서 빌린 관점)
+  const [angles, setAngles] = useState<Record<string, { status: "loading" | "done" | "error"; list: Angle[] }>>({});
   const [tray, setTray] = useState<TrayPiece[]>([]);
   const [combineMode, setCombineMode] = useState(false);
   const [results, setResults] = useState<Results | null>(null);
@@ -444,6 +505,12 @@ export default function SpaceScanner({
     setDetails({});
     setPins([]);
     setPhotoScene(null);
+    setTargetScene(null);
+    resultsCacheRef.current = {};
+    setPartners(null);
+    setNeeds(null);
+    setNeedsOpen(false);
+    setAngles({});
     setTray([]);
     setCombineMode(false);
     setResults(null);
@@ -548,6 +615,10 @@ export default function SpaceScanner({
       setResultsOpen(false);
       return;
     }
+    if (needsOpen) {
+      setNeedsOpen(false);
+      return;
+    }
     const v = videoRef.current;
     if (!v || v.readyState < 2 || !v.videoWidth) return;
     if (scenesRef.current.length >= MAX_SCENES) return;
@@ -567,6 +638,36 @@ export default function SpaceScanner({
     scenesRef.current = next;
     setScenes(next);
     setFlash((n) => n + 1);
+    queueRef.current.push(scene);
+    pump();
+  };
+
+  // 사진첩에서 고른 사진을 장면으로. 카메라와 추적하지 않으니 크게 보기로 바로 연다.
+  const albumInputRef = useRef<HTMLInputElement>(null);
+  const onAlbumPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || scenesRef.current.length >= MAX_SCENES) return;
+    const session = sessionRef.current;
+    const loaded = await loadAlbumImage(file);
+    if (!loaded || session !== sessionRef.current) return;
+    const thumbs = thumbsOf(loaded.canvas);
+    if (!thumbs) return;
+    const scene: Scene = {
+      id: scenesRef.current.length,
+      dataUrl: loaded.dataUrl,
+      thumbs,
+      status: "reading",
+      spots: [],
+      doneAt: 0,
+      album: true,
+    };
+    const next = [...scenesRef.current, scene];
+    scenesRef.current = next;
+    setScenes(next);
+    setSelected(null);
+    setResultsOpen(false);
+    setPhotoScene(scene.id);
     queueRef.current.push(scene);
     pump();
   };
@@ -716,6 +817,8 @@ export default function SpaceScanner({
           continue;
         }
         const st = tracksRef.current.get(pin.sceneId);
+        // 사진첩 사진의 물건은 카메라 화면에 위치가 없다.
+        if (!st) continue;
         const rawX = (pin.spot.x - (st?.sx ?? 0)) * v.videoWidth * k + ox;
         const rawY = (pin.spot.y - (st?.sy ?? 0)) * v.videoHeight * k + oy;
         const px = Math.min(Math.max(rawX, 40), cw - 40);
@@ -736,7 +839,7 @@ export default function SpaceScanner({
         setSketchBox({ left: ox - skTrack.sx * w, top: oy - skTrack.sy * h, w, h, ok: skTrack.ok });
       }
 
-      const reading = list.filter((s) => s.status === "reading");
+      const reading = list.filter((s) => s.status === "reading" && !s.album);
       setLostReading(
         reading.length > 0 && reading.every((s) => !tracksRef.current.get(s.id)?.ok),
       );
@@ -794,10 +897,19 @@ export default function SpaceScanner({
   };
 
   // 찾은 것 목록(이름 겹침 없이). 작업대에 올린 점은 반드시 들어가게.
+  // 고칠 곳이 있으면 그 장면을 먼저 훑어, 같은 이름이면 고칠 곳의 것이 남게 한다.
   const collectInventory = (mustRefs: Set<string>) => {
-    const byKey = new Map<string, { ref: string; name: string; note?: string; traits?: string[] }>();
-    const conds: { ref: string; kind: string; detail: string }[] = [];
-    for (const s of scenesRef.current) {
+    type Place = "target" | "other";
+    const byKey = new Map<
+      string,
+      { ref: string; name: string; note?: string; traits?: string[]; place: Place }
+    >();
+    const conds: { ref: string; kind: string; detail: string; place: Place }[] = [];
+    const ordered = [...scenesRef.current].sort(
+      (a, b) => Number(b.id === targetScene) - Number(a.id === targetScene),
+    );
+    for (const s of ordered) {
+      const place: Place = s.id === targetScene ? "target" : "other";
       for (const spot of s.spots) {
         const ref = refOf(s.id, spot);
         if (spot.kind === "item") {
@@ -807,10 +919,11 @@ export default function SpaceScanner({
           byKey.set(k, {
             ref,
             name: spot.name,
+            place,
             ...(d && typeof d === "object" ? { note: d.note, traits: d.traits } : {}),
           });
         } else if (spot.detail) {
-          conds.push({ ref, kind: spot.name, detail: spot.detail });
+          conds.push({ ref, kind: spot.name, detail: spot.detail, place });
         }
       }
     }
@@ -823,10 +936,14 @@ export default function SpaceScanner({
   const runSolve = async (
     goalOverride?: string,
     picks?: TrayPiece[],
-    opts?: { auto?: boolean; flavor?: Flavor | null },
+    opts?: { auto?: boolean; flavor?: Flavor | null; scope?: Scope; noFit?: string; keepCache?: boolean; hint?: string },
   ) => {
     const auto = Boolean(opts?.auto);
     const flavor = opts?.flavor ?? null;
+    const hint = opts?.hint?.trim() || undefined;
+    const scope: Scope = picks?.length ? "have" : opts?.scope ?? "have";
+    const noFit = opts?.noFit;
+    if (!opts?.keepCache) resultsCacheRef.current = {};
     const g = (goalOverride ?? goalRef.current).trim();
     const kind: Results["kind"] = picks?.length ? "combine" : "solve";
     const label = picks?.length
@@ -842,7 +959,7 @@ export default function SpaceScanner({
       setResultsOpen(true);
     }
     setActiveIdx(null);
-    setResults({ kind, status: "loading", goalUsed: g, label, list: [], auto, flavor });
+    setResults({ kind, status: "loading", goalUsed: g, label, list: [], auto, flavor, scope, noFit, hint });
     try {
       const res = await fetch(apiPath("/api/space-solve"), {
         method: "POST",
@@ -853,12 +970,39 @@ export default function SpaceScanner({
           conds,
           picks: picks?.map((p) => ({ ref: p.ref, trait: p.trait })),
           flavor,
+          scope,
+          hint: hint ?? null,
+          targetImage: (() => {
+            const t = scenesRef.current.find((s) => s.id === targetScene);
+            return t ? { mediaType: "image/jpeg", data: t.dataUrl } : null;
+          })(),
         }),
       });
-      const json = (await res.json()) as { solutions?: Result[]; error?: string };
-      if (!res.ok || !json.solutions?.length) throw new Error(json.error ?? "결과가 없어요");
+      const json = (await res.json()) as { solutions?: Result[]; error?: string; noFit?: string };
       if (session !== sessionRef.current) return;
-      setResults({ kind, status: "done", goalUsed: g, label, list: json.solutions, auto, flavor, at: Date.now() });
+      // 찾은 재료로는 안 됨 → 이유를 들고 재료 상관없는 해결책으로.
+      if (res.ok && !json.solutions?.length && json.noFit && scope === "have") {
+        resultsCacheRef.current.have = undefined;
+        resultsCacheRef.current.noFit = json.noFit;
+        void runSolve(g, undefined, { auto, flavor, scope: "free", noFit: json.noFit, keepCache: true, hint });
+        return;
+      }
+      if (!res.ok || !json.solutions?.length) throw new Error(json.error ?? "결과가 없어요");
+      const done: Results = {
+        kind,
+        status: "done",
+        goalUsed: g,
+        label,
+        list: json.solutions,
+        auto,
+        flavor,
+        scope,
+        noFit,
+        hint,
+        at: Date.now(),
+      };
+      setResults(done);
+      if (kind === "solve") resultsCacheRef.current[scope] = done;
       if (!auto) setActiveIdx(0);
     } catch (err) {
       if (session !== sessionRef.current) return;
@@ -871,13 +1015,158 @@ export default function SpaceScanner({
         error: err instanceof Error ? err.message : String(err),
         auto,
         flavor,
+        scope,
+        noFit,
+        hint,
       });
     }
+  };
+
+  // 있는 재료로 ↔ 재료 상관없이: 이미 받아 둔 게 있으면 바로, 없으면 새로.
+  const switchScope = (next: Scope) => {
+    if (!results || results.kind !== "solve" || results.status === "loading") return;
+    if ((results.scope ?? "have") === next) return;
+    const cached = resultsCacheRef.current[next];
+    if (cached && cached.goalUsed === results.goalUsed && (cached.flavor ?? null) === (results.flavor ?? null)) {
+      setActiveIdx(null);
+      setResults({ ...cached, at: Date.now() });
+      return;
+    }
+    if (next === "have" && resultsCacheRef.current.noFit) {
+      // 재료로는 안 된다고 이미 확인함 — 이유만 보여 준다.
+      setActiveIdx(null);
+      setResults({
+        ...results,
+        scope: "have",
+        status: "error",
+        list: [],
+        error: `찾은 재료로는 어려워요 · ${resultsCacheRef.current.noFit}`,
+      });
+      return;
+    }
+    void runSolve(results.goalUsed, undefined, {
+      flavor: results.flavor ?? null,
+      scope: next,
+      keepCache: true,
+      hint: results.hint,
+    });
   };
 
   const runCombine = () => {
     if (tray.length >= 2) runSolve(undefined, tray);
   };
+
+  // ── 해결 조건 ─────────────────────────────────────────────
+  const targetImageBody = () => {
+    const t = scenesRef.current.find((s) => s.id === targetScene);
+    return t ? { mediaType: "image/jpeg", data: t.dataUrl } : null;
+  };
+  const openNeeds = () => {
+    const g = goalRef.current.trim();
+    if (!g) {
+      setGoalEdit("");
+      return;
+    }
+    setSelected(null);
+    setResultsOpen(false);
+    setNeedsOpen(true);
+    if (needs && needs.goal === g && needs.status !== "error") return;
+    const session = sessionRef.current;
+    const { items, conds } = collectInventory(new Set());
+    setNeeds({ goal: g, status: "loading", list: [] });
+    setAngles({});
+    fetch(apiPath("/api/space-needs"), {
+      method: "POST",
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        mode: "conditions",
+        goal: g,
+        items: items.map(({ ref, name, note }) => ({ ref, name, note })),
+        conds: conds
+          .filter((c) => targetScene === null || c.place === "target")
+          .map(({ ref, kind, detail }) => ({ ref, kind, detail })),
+        targetImage: targetImageBody(),
+      }),
+    })
+      .then(async (res) => {
+        const json = (await res.json()) as { conditions?: NeedCond[]; error?: string };
+        if (!res.ok || !json.conditions?.length) throw new Error(json.error ?? "해결 조건을 못 세웠어요");
+        if (session === sessionRef.current) {
+          setNeeds({ goal: g, status: "done", list: json.conditions });
+          matchedCountRef.current = uniqueItemCount;
+        }
+      })
+      .catch((err) => {
+        if (session === sessionRef.current)
+          setNeeds({ goal: g, status: "error", list: [], error: err instanceof Error ? err.message : String(err) });
+      });
+  };
+
+  const expandNeed = (c: NeedCond) => {
+    if (angles[c.id]?.status === "loading" || angles[c.id]?.status === "done") return;
+    const session = sessionRef.current;
+    setAngles((m) => ({ ...m, [c.id]: { status: "loading", list: [] } }));
+    fetch(apiPath("/api/space-needs"), {
+      method: "POST",
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        mode: "expand",
+        goal: needs?.goal ?? goalRef.current,
+        condition: { name: c.name, science: c.science, criteria: c.criteria },
+      }),
+    })
+      .then(async (res) => {
+        const json = (await res.json()) as { angles?: Angle[]; error?: string };
+        if (!res.ok || !json.angles?.length) throw new Error(json.error);
+        if (session === sessionRef.current) setAngles((m) => ({ ...m, [c.id]: { status: "done", list: json.angles! } }));
+      })
+      .catch(() => {
+        if (session === sessionRef.current) setAngles((m) => ({ ...m, [c.id]: { status: "error", list: [] } }));
+      });
+  };
+
+  // 조건(또는 사고확장 관점)을 방향으로 해결책 받기. 맞는 재료를 찾았으면 있는 재료로, 아니면 재료 상관없이.
+  const solveByNeed = (c: NeedCond, angle?: Angle) => {
+    const g = needs?.goal ?? goalRef.current.trim();
+    const hint = angle
+      ? `${c.name} — ${c.science} / ${angle.field}에서 빌림: ${angle.borrow} → ${angle.idea}`
+      : `${c.name} — ${c.science} / 조건: ${c.criteria.join(", ")}`;
+    setNeedsOpen(false);
+    void runSolve(g, undefined, { scope: !angle && c.found.length ? "have" : "free", hint });
+  };
+
+  // 작업대에 하나만 있으면 그 조각과 맞물릴 짝을 추천받는다.
+  const anchorPiece = tray.length === 1 ? tray[0] : null;
+  useEffect(() => {
+    if (!anchorPiece) return;
+    if (partners?.key === anchorPiece.key && partners.status !== "error") return;
+    const session = sessionRef.current;
+    const key = anchorPiece.key;
+    const { items } = collectInventory(new Set([anchorPiece.ref]));
+    if (items.length < 2) return;
+    setPartners({ key, status: "loading", list: [] });
+    fetch(apiPath("/api/space-partners"), {
+      method: "POST",
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        anchor: { ref: anchorPiece.ref, trait: anchorPiece.trait },
+        items: items.map(({ ref, name, note, traits }) => ({ ref, name, note, traits })),
+        goal: goalRef.current.trim() || null,
+      }),
+    })
+      .then(async (res) => {
+        const json = (await res.json()) as { partners?: Partner[]; error?: string };
+        if (!res.ok || !json.partners?.length) throw new Error(json.error);
+        if (session === sessionRef.current)
+          setPartners((p) => (p?.key === key ? { key, status: "done", list: json.partners! } : p));
+      })
+      .catch(() => {
+        if (session === sessionRef.current)
+          setPartners((p) => (p?.key === key ? { key, status: "error", list: [] } : p));
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anchorPiece?.key]);
+  const partnerList = anchorPiece && partners?.key === anchorPiece.key ? partners : null;
 
   const saveGoal = (text: string, rerun: boolean) => {
     const t = text.trim();
@@ -906,10 +1195,12 @@ export default function SpaceScanner({
     : activeResult
       ? activeResult.uses.map((r) => spotByRef.get(r)).filter((x): x is Selected => Boolean(x))
       : [];
-  // 스케치: 고른 해결책의 재료가 가장 많이 들어 있는 장면에 그린다.
+  // 스케치: 고칠 곳이 있으면 그 장면에, 없으면 재료가 가장 많이 든 장면에 그린다.
   const sketchKey = activeResult && results?.at ? `${results.at}:${activeIdx}` : null;
   let sketchSceneId: number | null = null;
-  if (activeResult) {
+  if (activeResult && targetScene !== null && scenes.some((s) => s.id === targetScene)) {
+    sketchSceneId = targetScene;
+  } else if (activeResult) {
     const count = new Map<number, number>();
     for (const r of activeResult.uses) {
       const sel = spotByRef.get(r);
@@ -950,8 +1241,22 @@ export default function SpaceScanner({
           title: activeResult.title,
           summary: activeResult.summary,
           need: activeResult.need,
+          cause: activeResult.cause,
+          principle: activeResult.principle,
+          effect: activeResult.effect,
           steps: activeResult.steps,
         },
+        // 이 장면에 없는 재료 = 다른 곳에서 가져오는 것
+        // 재료 상관없는 해결책이면 새로 필요한 것도 가져올 것으로.
+        bring: Array.from(
+          new Set([
+            ...activeResult.uses
+              .map((r) => spotByRef.get(r))
+              .filter((x): x is Selected => Boolean(x) && x!.sceneId !== scene.id && x!.spot.kind === "item")
+              .map((x) => x.spot.name),
+            ...(activeResult.tag ? activeResult.buy.map((b) => b.replace(/\s*\(.*?\)\s*$/, "")) : []),
+          ]),
+        ),
         items: scene.spots.map((sp) => {
           const ref = refOf(scene.id, sp);
           return {
@@ -990,6 +1295,39 @@ export default function SpaceScanner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, phase, readingNow, uniqueItemCount, results]);
 
+  // 해결 조건을 세운 뒤 새 물건을 찾으면, 조건별로 맞는 물건을 다시 맞춰 본다.
+  useEffect(() => {
+    if (!open || needs?.status !== "done" || readingNow) return;
+    if (uniqueItemCount === matchedCountRef.current) return;
+    const id = window.setTimeout(() => {
+      matchedCountRef.current = uniqueItemCount;
+      const session = sessionRef.current;
+      const g = needs.goal;
+      const { items } = collectInventory(new Set());
+      fetch(apiPath("/api/space-needs"), {
+        method: "POST",
+        headers: apiHeaders(),
+        body: JSON.stringify({
+          mode: "match",
+          items: items.map(({ ref, name, note }) => ({ ref, name, note })),
+          conditions: needs.list.map(({ id, name, criteria }) => ({ id, name, criteria })),
+        }),
+      })
+        .then(async (res) => {
+          const json = (await res.json()) as { found?: Record<string, string[]> };
+          if (!res.ok || !json.found || session !== sessionRef.current) return;
+          setNeeds((n) =>
+            n && n.goal === g && n.status === "done"
+              ? { ...n, list: n.list.map((c) => ({ ...c, found: json.found![c.id] ?? c.found })) }
+              : n,
+          );
+        })
+        .catch(() => {});
+    }, 800);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, needs?.status, needs?.goal, uniqueItemCount, readingNow]);
+
   const trayIndex = new Map<string, number>();
   tray.forEach((p, i) => {
     if (!trayIndex.has(p.ref)) trayIndex.set(p.ref, i + 1);
@@ -1016,6 +1354,14 @@ export default function SpaceScanner({
     };
   else if (activeResult && !resultsOpen && !selected && sketch === "loading")
     status = { text: "아이디어를 화면에 그리는 중…", tone: "busy" };
+  else if (
+    activeResult &&
+    !resultsOpen &&
+    !selected &&
+    sketchShapes &&
+    scenes.find((s) => s.id === sketchSceneId)?.album
+  )
+    status = { text: "그림은 왼쪽 위 사진에 · 눌러서 크게 보세요", tone: "busy" };
   else if (activeResult && !resultsOpen && !selected && sketchShapes && sketchBox && !sketchBox.ok)
     status = { text: "그림은 왼쪽 위 장면에 · 그 자리를 비추면 화면에 그려져요", tone: "busy" };
   else if (
@@ -1031,6 +1377,8 @@ export default function SpaceScanner({
         : `${results.list.length}개 만들었어요 · 아래에서 펼쳐 보세요`,
       tone: "good",
     };
+  else if (readingScenes.length && readingScenes.every((s) => s.album))
+    status = { text: "AI가 사진을 보는 중…", tone: "busy" };
   else if (readingScenes.length && lostReading)
     status = { text: "아까 장면에서 벗어났어요 · 돌아오면 점이 떠요", tone: "busy" };
   else if (readingScenes.length) status = { text: "AI가 보는 중… 잠깐 그대로 들고 있어요", tone: "busy" };
@@ -1075,8 +1423,8 @@ export default function SpaceScanner({
   // 카메라 작업대 줄: 하단 바와 점 자세히 시트 양쪽에서 같은 모양으로.
   // 방금 올린 조각(맨 끝)은 테두리로 강조. 조각을 누르면 뺀다.
   const trayBar = (
+    <div onClick={(e) => e.stopPropagation()} className="flex flex-col gap-1.5">
     <div
-      onClick={(e) => e.stopPropagation()}
       className="flex items-center gap-1.5 rounded-xl bg-black/60 p-1.5 ring-1 ring-accent-blue/40"
     >
       <span className="shrink-0 px-1.5 text-[11px] font-semibold text-accent-blue">
@@ -1104,6 +1452,38 @@ export default function SpaceScanner({
       >
         {tray.length < 2 ? "하나 더 올리면 조합" : "조합하기"}
       </button>
+    </div>
+      {/* 하나만 올렸을 때: 맞물릴 짝 추천 — 누르면 작업대에 더한다 */}
+      {anchorPiece && partnerList && (
+        <div className="rounded-xl bg-black/60 p-2 ring-1 ring-white/10">
+          <div className="mb-1.5 text-[11px] text-white/80">
+            {partnerList.status === "loading"
+              ? `‘${anchorPiece.spot.name}’와 맞물릴 짝 찾는 중…`
+              : partnerList.status === "error"
+                ? "짝을 못 찾았어요 · 직접 하나 더 골라 주세요"
+                : `‘${anchorPiece.spot.name}’와 어울리는 짝 · 누르면 올려요`}
+          </div>
+          {partnerList.status === "done" && (
+            <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+              {partnerList.list.map((p) => {
+                const sel = spotByRef.get(p.ref);
+                if (!sel) return null;
+                return (
+                  <button
+                    key={p.ref}
+                    onClick={() => toggleTray(sel)}
+                    className="flex w-[9.5rem] shrink-0 flex-col items-start gap-0.5 rounded-lg bg-white/[0.08] px-2.5 py-1.5 text-left ring-1 ring-white/15 hover:bg-white/[0.14]"
+                  >
+                    <span className="w-full truncate text-[12px] font-semibold text-white">+ {sel.spot.name}</span>
+                    <span className="w-full truncate text-[11px] text-white/90">→ {p.idea}</span>
+                    <span className="line-clamp-2 text-[10.5px] leading-[14px] text-white/60">{p.why}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 
@@ -1194,7 +1574,7 @@ export default function SpaceScanner({
           />
 
           {/* AI가 보는 동안 빛줄기 */}
-          {readingScenes.length > 0 && !lostReading && (
+          {readingScenes.some((s) => !s.album) && !lostReading && (
             <div className="pointer-events-none absolute inset-0 overflow-hidden">
               <div className="absolute inset-x-0 top-0 h-1/3 animate-[scansweep_1.6s_ease-in-out_infinite] bg-gradient-to-b from-transparent via-accent-blue/25 to-transparent" />
             </div>
@@ -1310,7 +1690,8 @@ export default function SpaceScanner({
                   )}
                 </div>
                 <div className="bg-black/70 px-1.5 py-0.5 text-left text-[10px] text-white">
-                  장면 {sc.id + 1}
+                  {sc.album ? "사진" : "장면"} {sc.id + 1}
+                  {sc.id === targetScene ? " · 고칠 곳" : ""}
                   {showSketch ? " · 그림" : ""} · 눌러서 크게
                 </div>
               </button>
@@ -1337,7 +1718,7 @@ export default function SpaceScanner({
           )}
 
           {/* 하단: 개수 · 목록 */}
-          {!guideOpen && !selected && !listOpen && !resultsOpen && (
+          {!guideOpen && !selected && !listOpen && !resultsOpen && !needsOpen && (
             <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-4 pb-[calc(env(safe-area-inset-bottom)+0.9rem)] pt-8">
               {/* 접어 둔 결과: 재료가 빛나는 중 */}
               {results && (
@@ -1404,6 +1785,23 @@ export default function SpaceScanner({
                   </button>
                 </div>
               )}
+              {/* 하고 싶은 일이 있으면: 재료보다 먼저 해결 조건 */}
+              {goal.trim() && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openNeeds();
+                  }}
+                  className="mb-2 flex w-full items-center gap-2 rounded-xl bg-white/[0.1] px-3 py-2 text-left ring-1 ring-white/20"
+                >
+                  <span className="min-w-0 flex-1 truncate text-[12px] text-white">
+                    {needs?.goal === goal.trim() && needs.status === "done"
+                      ? `해결 조건 ${needs.list.filter((c) => c.found.length).length}/${needs.list.length} · 맞는 재료 찾는 중`
+                      : "해결 조건부터 보기 · 어떤 원리로 풀 수 있나"}
+                  </span>
+                  <span className="shrink-0 text-[12px] font-semibold text-white">→</span>
+                </button>
+              )}
               {(allItems.length > 0 || allConds.length > 0) && (
                 <FoundChips
                   items={allItems}
@@ -1417,6 +1815,7 @@ export default function SpaceScanner({
               <div className="mt-2 flex items-center gap-2">
               <span className="flex-1 text-[11px] text-white/80">
                 찾은 것 {allItems.length} · 조건 {allConds.length} · 장면 {scenes.length}/{MAX_SCENES}
+                {targetScene !== null ? ` · 고칠 곳 ${targetScene + 1}` : ""}
               </span>
               {errorScene && (
                 <button
@@ -1429,6 +1828,25 @@ export default function SpaceScanner({
                   다시 보기
                 </button>
               )}
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  albumInputRef.current?.click();
+                }}
+                disabled={full}
+                aria-label="사진첩에서 사진 고르기"
+                className="rounded-full bg-white/[0.15] px-2.5 py-1.5 text-[12px] text-white disabled:opacity-40"
+              >
+                사진첩
+              </button>
+              <input
+                ref={albumInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onClick={(e) => e.stopPropagation()}
+                onChange={onAlbumPick}
+              />
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -1638,9 +2056,11 @@ export default function SpaceScanner({
                   <div className="mt-0.5 text-[11px] text-text-secondary">
                     {results.kind === "combine"
                       ? "고른 재료를 모두 맞물려 쓰는 방법이에요 · 고르면 재료가 빛나요"
-                      : results.goalUsed
-                        ? "카메라로 찾은 것만으로 짰어요 · 고르면 재료가 빛나요"
-                        : "찾은 물건을 원리로 쪼개 조합한 아이디어예요 · 고르면 재료가 빛나요"}
+                      : results.scope === "free"
+                        ? "화면 속 물건은 빼고, 문제만 보고 찾은 확실 · 간단 · 발상 해결책이에요"
+                        : results.goalUsed
+                          ? "카메라로 찾은 것만으로 짰어요 · 고르면 재료가 빛나요"
+                          : "찾은 물건을 원리로 쪼개 조합한 아이디어예요 · 고르면 재료가 빛나요"}
                   </div>
                 </div>
                 <button
@@ -1651,6 +2071,52 @@ export default function SpaceScanner({
                 </button>
               </div>
 
+              {/* 있는 재료로 먼저, 재료 상관없는 해결책은 골라서 */}
+              {results.kind === "solve" && (
+                <div className="mx-4 mb-2 grid shrink-0 grid-cols-2 gap-1 rounded-xl bg-black/40 p-1">
+                  {(
+                    [
+                      ["have", "있는 재료로"],
+                      ["free", "재료 상관없이"],
+                    ] as Array<[Scope, string]>
+                  ).map(([k, label]) => {
+                    const on = (results.scope ?? "have") === k;
+                    return (
+                      <button
+                        key={k}
+                        disabled={results.status === "loading" && !on}
+                        onClick={() => switchScope(k)}
+                        aria-pressed={on}
+                        className={`h-8 rounded-lg text-[12.5px] disabled:opacity-50 ${
+                          on ? "bg-white font-semibold text-black" : "text-text-secondary hover:text-text-primary"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {results.kind === "solve" && (results.hint || results.goalUsed) && (
+                <div className="mx-4 mb-2 flex shrink-0 items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate text-[11px] text-text-secondary">
+                    {results.hint ? `방향 · ${results.hint.split(" — ")[0].split(" / ")[0]}` : ""}
+                  </span>
+                  {results.goalUsed && (
+                    <button
+                      onClick={openNeeds}
+                      className="shrink-0 rounded-full bg-white/[0.08] px-2.5 py-1 text-[11px] text-white"
+                    >
+                      해결 조건 보기 →
+                    </button>
+                  )}
+                </div>
+              )}
+              {results.kind === "solve" && results.scope === "free" && results.noFit && (
+                <div className="mx-4 mb-2 shrink-0 rounded-xl bg-white/[0.06] px-3 py-2 text-[12px] text-text-secondary">
+                  찾은 재료로는 어려워요 · {results.noFit}
+                </div>
+              )}
               {results.kind === "solve" && !results.goalUsed && results.status !== "loading" && (
                 <button
                   onClick={() => setGoalEdit("")}
@@ -1684,7 +2150,11 @@ export default function SpaceScanner({
                   <div className="flex items-center gap-2 py-6 text-[13px] text-text-secondary">
                     <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
                     {results.kind === "solve"
-                      ? `찾은 것 ${allItems.length}개로 ${results.goalUsed ? "해결책" : "아이디어"}를 짜는 중… 10초쯤 걸려요`
+                      ? results.scope === "free"
+                        ? results.noFit
+                          ? "찾은 재료로는 어려워서, 재료 상관없이 다시 찾는 중…"
+                          : "재료 상관없이 가장 좋은 방법을 찾는 중… 10초쯤 걸려요"
+                        : `찾은 것 ${allItems.length}개로 ${results.goalUsed ? "해결책" : "아이디어"}를 짜는 중… 10초쯤 걸려요`
                       : "조합하는 중…"}
                   </div>
                 )}
@@ -1711,26 +2181,45 @@ export default function SpaceScanner({
                             }`}
                           >
                             <button onClick={() => setActiveIdx(on ? null : i)} className="w-full text-left">
-                              {coreLabel(r) && (
-                                <div className="mb-0.5 text-[11px] font-semibold text-accent-blue">
-                                  {coreLabel(r)}
-                                </div>
+                              {r.tag ? (
+                                <span className="mb-1 inline-block rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-white ring-1 ring-inset ring-white/60">
+                                  {r.tag}
+                                </span>
+                              ) : (
+                                coreLabel(r) && (
+                                  <div className="mb-0.5 text-[11px] font-semibold text-accent-blue">
+                                    {coreLabel(r)}
+                                  </div>
+                                )
                               )}
                               <div className="text-[14px] font-semibold">{r.title}</div>
                               {r.need && (
                                 <div className="mt-0.5 text-[11px] text-text-secondary/80">이럴 때 · {r.need}</div>
                               )}
+                              {r.cause && (
+                                <div className="mt-0.5 text-[11px] text-text-secondary/80">원인 · {r.cause}</div>
+                              )}
                               <div className="mt-0.5 text-[12px] text-text-secondary">{r.summary}</div>
                               {r.principle && (
                                 <div className="mt-1 text-[11px] text-text-secondary/80">
-                                  빌린 원리 · {r.principle}
+                                  원리 · {r.principle}
                                 </div>
+                              )}
+                              {r.effect && (
+                                <div className="mt-0.5 text-[11px] text-white/90">달라지는 것 · {r.effect}</div>
                               )}
                             </button>
                             {on && (
                               <div className="mt-2 flex flex-col gap-2 text-[12px]">
+                                {r.tag && r.buy.length > 0 && (
+                                  <div className="rounded-lg bg-white/[0.06] px-2.5 py-1.5">
+                                    <span className="text-text-secondary">필요한 것 · </span>
+                                    <span className="text-white">{r.buy.join(", ")}</span>
+                                  </div>
+                                )}
+                                {r.uses.length > 0 && (
                                 <div className="flex flex-wrap gap-1">
-                                  <span className="py-1 text-text-secondary">쓰는 것</span>
+                                  <span className="py-1 text-text-secondary">{r.tag ? "여기 있는 것" : "쓰는 것"}</span>
                                   {r.uses.map((ref) => {
                                     const s = spotByRef.get(ref);
                                     if (!s) return null;
@@ -1748,6 +2237,7 @@ export default function SpaceScanner({
                                     );
                                   })}
                                 </div>
+                                )}
                                 {r.steps.length > 0 && (
                                   <ol className="flex list-decimal flex-col gap-1 pl-5">
                                     {r.steps.map((st, j) => (
@@ -1755,18 +2245,162 @@ export default function SpaceScanner({
                                     ))}
                                   </ol>
                                 )}
-                                {r.buy.length > 0 && (
+                                {!r.tag && r.buy.length > 0 && (
                                   <div className="text-text-secondary">더 필요: {r.buy.join(", ")}</div>
                                 )}
                                 {r.caution && <div className="text-amber-300">주의: {r.caution}</div>}
-                                <button
-                                  onClick={() => setResultsOpen(false)}
-                                  className="mt-1 h-9 rounded-lg bg-accent-blue text-[12px] font-semibold text-black"
-                                >
-                                  카메라 위에 그림으로 보기
-                                </button>
                               </div>
                             )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 해결 조건: 원리 방향 · 만족 조건 · 사고확장 (재료는 부가) */}
+          {needsOpen && needs && !selected && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute inset-x-0 bottom-0 flex max-h-[72%] flex-col rounded-t-2xl bg-neutral-900/95 ring-1 ring-white/10"
+            >
+              <div className="flex shrink-0 items-start justify-between gap-3 px-4 pb-2 pt-3">
+                <div className="min-w-0">
+                  <div className="truncate text-[15px] font-semibold">‘{needs.goal}’ 해결 조건</div>
+                  <div className="mt-0.5 text-[11px] text-text-secondary">
+                    어떤 원리로 풀 수 있는지 먼저 · 맞는 물건을 비추면 칸이 채워져요
+                  </div>
+                </div>
+                <button
+                  onClick={() => setNeedsOpen(false)}
+                  className="shrink-0 rounded-full bg-white/[0.08] px-3 py-1 text-[12px] text-text-secondary"
+                >
+                  카메라 보기
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
+                {needs.status === "loading" && (
+                  <div className="flex items-center gap-2 py-6 text-[13px] text-text-secondary">
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                    풀 수 있는 원리를 찾는 중…
+                  </div>
+                )}
+                {needs.status === "error" && (
+                  <div className="py-4 text-[13px]">
+                    <div className="text-red-300">{needs.error}</div>
+                    <button
+                      onClick={() => {
+                        setNeeds(null);
+                        openNeeds();
+                      }}
+                      className="mt-2 rounded-full bg-white/[0.1] px-3 py-1.5 text-[12px]"
+                    >
+                      다시 해 보기
+                    </button>
+                  </div>
+                )}
+                {needs.status === "done" && (
+                  <ul className="flex flex-col gap-2">
+                    {needs.list.map((c) => {
+                      const filled = c.found.length > 0;
+                      const ang = angles[c.id];
+                      return (
+                        <li
+                          key={c.id}
+                          className={`rounded-xl px-3 py-2.5 ${
+                            filled ? "bg-white/[0.07] ring-1 ring-white/25" : "border-[1.5px] border-dashed border-white/45"
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            {filled ? (
+                              <span className="mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-white text-[11px] font-bold text-black">
+                                ✓
+                              </span>
+                            ) : (
+                              <span className="mt-0.5 h-[18px] w-[18px] shrink-0 rounded-full ring-[1.5px] ring-inset ring-white" />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[14px] font-semibold text-white">{c.name}</div>
+                              <div className="mt-0.5 text-[12px] leading-[17px] text-text-secondary">{c.science}</div>
+                              {c.criteria.length > 0 && (
+                                <div className="mt-1.5 flex flex-wrap gap-1">
+                                  {c.criteria.map((cr) => (
+                                    <span
+                                      key={cr}
+                                      className="rounded-full px-2 py-0.5 text-[11px] text-white ring-1 ring-inset ring-white/30"
+                                    >
+                                      {cr}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {/* 부가: 찾은 것 / 재료 예 */}
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px]">
+                                {filled ? (
+                                  <>
+                                    <span className="text-text-secondary">찾은 것 ·</span>
+                                    {c.found.map((ref) => {
+                                      const s = spotByRef.get(ref);
+                                      if (!s) return null;
+                                      return (
+                                        <button
+                                          key={ref}
+                                          onClick={() => {
+                                            setNeedsOpen(false);
+                                            openDetail(s);
+                                          }}
+                                          className="rounded-full bg-white px-2 py-0.5 font-semibold text-black"
+                                        >
+                                          {s.spot.name}
+                                        </button>
+                                      );
+                                    })}
+                                  </>
+                                ) : (
+                                  <span className="text-text-secondary/80">
+                                    찾아볼 것 · {c.materials.join(", ") || "조건에 맞는 물건"}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-2 flex gap-1.5">
+                                <button
+                                  onClick={() => expandNeed(c)}
+                                  disabled={ang?.status === "loading"}
+                                  className="h-8 flex-1 rounded-lg bg-white/[0.1] text-[12px] text-white disabled:opacity-60"
+                                >
+                                  {ang?.status === "loading" ? "넓히는 중…" : "사고확장"}
+                                </button>
+                                <button
+                                  onClick={() => solveByNeed(c)}
+                                  className="h-8 flex-1 rounded-lg bg-white text-[12px] font-semibold text-black"
+                                >
+                                  이 방향으로 해결책
+                                </button>
+                              </div>
+                              {ang?.status === "error" && (
+                                <div className="mt-1.5 text-[11px] text-red-300">관점을 못 찾았어요 · 다시 눌러 주세요</div>
+                              )}
+                              {ang?.status === "done" && (
+                                <div className="mt-2 flex flex-col gap-1.5 border-t border-white/10 pt-2">
+                                  <span className="text-[11px] text-text-secondary">같은 원리를 쓰는 다른 곳 · 누르면 그 관점으로</span>
+                                  {ang.list.map((a) => (
+                                    <button
+                                      key={a.field}
+                                      onClick={() => solveByNeed(c, a)}
+                                      className="rounded-lg bg-black/40 px-2.5 py-2 text-left ring-1 ring-white/10 hover:ring-white/30"
+                                    >
+                                      <div className="text-[12px] font-semibold text-white">
+                                        {a.field} <span className="font-normal text-text-secondary">· {a.borrow}</span>
+                                      </div>
+                                      <div className="mt-0.5 text-[12px] leading-[17px] text-white/90">→ {a.idea}</div>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </li>
                       );
@@ -1841,16 +2475,35 @@ export default function SpaceScanner({
               >
                 <div className="flex items-center justify-between px-4 py-3">
                   <span className="min-w-0 truncate text-[14px] font-semibold">
-                    장면 {sc.id + 1}
+                    {sc.album ? "사진첩" : "장면"} {sc.id + 1}
+                    {sc.status === "reading" ? " · AI가 보는 중…" : ""}
+                    {sc.status === "error" ? " · 못 봤어요" : ""}
+                    {sc.status === "done" && sc.album && !sc.spots.length ? " · 찾은 게 없어요" : ""}
                     {sc.id === sketchSceneId && activeResult ? ` · ${activeResult.title}` : ""}
                   </span>
-                  <button
-                    onClick={() => setPhotoScene(null)}
-                    className="rounded-full bg-white/[0.1] px-3 py-1 text-[12px]"
-                  >
-                    카메라로
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      onClick={() => setTargetScene((t) => (t === sc.id ? null : sc.id))}
+                      aria-pressed={targetScene === sc.id}
+                      className={`rounded-full px-3 py-1 text-[12px] ${
+                        targetScene === sc.id ? "bg-white font-semibold text-black" : "bg-white/[0.1] text-white"
+                      }`}
+                    >
+                      {targetScene === sc.id ? "고칠 곳 ✓" : "여기를 고칠 곳으로"}
+                    </button>
+                    <button
+                      onClick={() => setPhotoScene(null)}
+                      className="rounded-full bg-white/[0.1] px-3 py-1 text-[12px]"
+                    >
+                      카메라로
+                    </button>
+                  </div>
                 </div>
+                {targetScene === sc.id && (
+                  <p className="px-4 pb-2 text-[12px] text-text-secondary">
+                    해결은 이 자리에서 해요. 다른 장면에서 찾은 물건은 가져다 쓰는 재료가 돼요.
+                  </p>
+                )}
                 <div className="flex flex-1 items-center justify-center overflow-hidden px-2 pb-4">
                   <div className="relative">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -1916,7 +2569,7 @@ export default function SpaceScanner({
                     점을 누르면 재질과 쓰임새를 자세히 알려 줘요.
                   </GuideStep>
                   <GuideStep n={4} title="다른 곳도 톡">
-                    다른 곳을 비추고 또 톡 치면 점이 쌓여요. 화면을 옮겨 점이 사라져도 아래 칩을 누르면 그 물건을 다시 띄워 줘요.
+                    다른 곳을 비추고 또 톡 치면 점이 쌓여요. 화면을 옮겨 점이 사라져도 아래 칩을 누르면 그 물건을 다시 띄워 줘요. 그 자리에 없으면 &lsquo;사진첩&rsquo;으로 찍어 둔 사진을 골라도 돼요. 고치고 싶은 자리의 장면을 크게 열어 &lsquo;여기를 고칠 곳으로&rsquo;를 누르면, 다른 장면의 물건은 가져다 쓰는 재료가 돼요.
                   </GuideStep>
                   <GuideStep n={5} title="해결책 · 조합">
                     찾은 것이 {AUTO_SUGGEST_MIN}개쯤 모이면 AI가 &ldquo;A + B로 이런 걸&rdquo; 하는 조합 아이디어를 먼저 띄워요. 하고 싶은 일을 정했으면 &lsquo;해결책 받기&rsquo;로 그 일에 맞춰 짜 줘요. &lsquo;점 조합&rsquo;을 켜고 점을 톡톡 고르면 그 점들로 직접 조합해요. 아이디어를 고르면 재료가 파랗게 빛나고, 그 장면 위에 만드는 모습이 하얀 선으로 그려져요. 화면을 옮겨도 왼쪽 위 장면에서 다시 볼 수 있어요.
