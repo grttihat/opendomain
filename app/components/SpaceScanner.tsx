@@ -303,15 +303,36 @@ function SpotDot({
   selected,
   lit,
   num,
+  bare,
   onSelect,
 }: {
   p: Placed;
   selected: boolean;
   lit: boolean;
   num?: number;
+  // 스케치가 이미 글로 가리키는 점: 이름표 없이 누를 자리만
+  bare?: boolean;
   onSelect: () => void;
 }) {
   const cond = p.spot.kind === "cond";
+  if (bare && !selected) {
+    return (
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelect();
+        }}
+        aria-label={p.spot.name}
+        className="absolute z-10 h-8 w-8"
+        style={{
+          left: p.px,
+          top: p.py,
+          transform: "translate(-50%, -50%)",
+          transition: "left 0.12s linear, top 0.12s linear",
+        }}
+      />
+    );
+  }
   if (lit && !selected) {
     // 해결책 재료 / 작업대에 올린 점: 파랗게 빛나고, 작업대 순번이 있으면 숫자.
     return (
@@ -1217,6 +1238,18 @@ export default function SpaceScanner({
   sketchSceneRef.current = sketchSceneId;
   const sketch = sketchKey ? sketches[sketchKey] : undefined;
   const sketchShapes = sketch && typeof sketch === "object" ? sketch.shapes : null;
+  // 스케치가 직접 가리키는 점(글이 붙음)과, 스케치가 보일 때 남길 점(재료)
+  const sketchRefs = new Set<string>();
+  for (const sh of sketchShapes ?? []) {
+    for (const a of [
+      sh.t === "ring" || sh.t === "step" ? sh.at : null,
+      sh.t === "arrow" ? sh.from : null,
+      sh.t === "arrow" ? sh.to : null,
+      sh.t === "bring" ? sh.to : null,
+    ])
+      if (typeof a === "string") sketchRefs.add(a);
+  }
+  const keepRef = (ref: string) => sketchRefs.has(ref) || litRefs.has(ref);
   const resolveIn = (sceneId: number | null) => (ref: string): SketchPt | null => {
     const sel = spotByRef.get(ref);
     return sel && sel.sceneId === sceneId ? [sel.spot.x, sel.spot.y] : null;
@@ -1598,11 +1631,14 @@ export default function SpaceScanner({
 
           {/* 찾은 점들 */}
           {!guideOpen &&
-            placed.map((p) => (
+            placed
+              .filter((p) => !(sketchShapes && sketchBox?.ok && !selected) || keepRef(p.key) || selKey === p.key)
+              .map((p) => (
               <SpotDot
                 key={p.key}
                 p={p}
                 selected={selKey === p.key}
+                bare={Boolean(sketchShapes && sketchBox?.ok && p.sceneId === sketchSceneId && sketchRefs.has(p.key))}
                 lit={litRefs.has(p.key)}
                 num={combineMode || (!activeResult && tray.length) ? trayIndex.get(p.key) : undefined}
                 onSelect={() => onDotTap({ sceneId: p.sceneId, spot: p.spot })}
@@ -1662,7 +1698,7 @@ export default function SpaceScanner({
                 <div className="relative">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={sc.dataUrl} alt="" className="block w-full" />
-                  {sc.spots.map((sp) => {
+                  {sc.spots.filter((sp) => !showSketch || keepRef(refOf(sc.id, sp))).map((sp) => {
                     const ref = refOf(sc.id, sp);
                     const isSel = selected?.sceneId === sc.id && selected.spot.id === sp.id;
                     const isLit = litRefs.has(ref);
@@ -2512,9 +2548,26 @@ export default function SpaceScanner({
                       <SpaceSketch key={`photo-${sketchKey}`} shapes={sketchShapes} resolve={resolveIn(sc.id)} />
                     )}
                     {sc.spots.map((spot) => {
+                      const ref = refOf(sc.id, spot);
+                      const drawnHere = sc.id === sketchSceneId && !!sketchShapes;
+                      // 스케치가 있으면 해결책에 쓰이는 점만 남기고, 스케치가 글로 가리키는 점은 이름표 없이
+                      if (drawnHere && !keepRef(ref)) return null;
+                      if (drawnHere && sketchRefs.has(ref))
+                        return (
+                          <button
+                            key={spot.id}
+                            aria-label={spot.name}
+                            onClick={() => {
+                              setPhotoScene(null);
+                              openDetail({ sceneId: sc.id, spot });
+                            }}
+                            className="absolute h-8 w-8 -translate-x-1/2 -translate-y-1/2"
+                            style={{ left: `${spot.x * 100}%`, top: `${spot.y * 100}%` }}
+                          />
+                        );
                       const on =
                         (selected?.sceneId === sc.id && selected.spot.id === spot.id) ||
-                        (!selected && litRefs.has(refOf(sc.id, spot)));
+                        (!selected && litRefs.has(ref));
                       return (
                         <button
                           key={spot.id}

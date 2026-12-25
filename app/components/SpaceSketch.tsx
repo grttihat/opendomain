@@ -3,10 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { SketchAnchor, SketchPt, SketchShape } from "@/lib/spaceScan";
 
-// 해결책을 장면 위에 하얀 분필 선으로 그린다. 부모 상자 = 장면 사진과 같은
-// 비율(라이브 화면에서는 추적으로 옮긴 장면 상자, 미리보기·크게 보기에서는
-// 사진 자체). 좌표는 0~1 → 상자 픽셀. 선은 살짝 흔들려 손그림처럼, 하나씩
-// 그어지듯 나타난다.
+// 해결책을 장면 위에 건축 설명 스케치처럼 그린다: 가는 흰 직선, 정확한 점,
+// 점에서 뻗은 지시선 끝에 짧은 글. 부모 상자 = 장면 사진과 같은 비율.
+// 좌표는 0~1 → 상자 픽셀. 선은 하나씩 그어지듯 나타난다.
 
 type Props = {
   shapes: SketchShape[];
@@ -16,110 +15,50 @@ type Props = {
   animate?: boolean;
 };
 
-// 같은 그림은 매번 같은 흔들림
-function rng(seed: number) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 type P = { x: number; y: number };
 
-// 점들을 지나는 흔들리는 선
-function wobblyPath(pts: P[], amp: number, rand: () => number, closed = false): string {
-  const seq = closed ? [...pts, pts[0]] : pts;
-  const dense: P[] = [];
-  for (let i = 0; i < seq.length - 1; i++) {
-    const a = seq[i];
-    const b = seq[i + 1];
-    const len = Math.hypot(b.x - a.x, b.y - a.y);
-    const n = Math.max(1, Math.round(len / 28));
-    const nx = -(b.y - a.y) / (len || 1);
-    const ny = (b.x - a.x) / (len || 1);
-    for (let j = 0; j < n; j++) {
-      const t = j / n;
-      const j0 = j === 0 ? 0.3 : 1;
-      const off = (rand() - 0.5) * 2 * amp * j0;
-      dense.push({ x: a.x + (b.x - a.x) * t + nx * off, y: a.y + (b.y - a.y) * t + ny * off });
-    }
-  }
-  const last = seq[seq.length - 1];
-  dense.push({ x: last.x + (rand() - 0.5) * amp, y: last.y + (rand() - 0.5) * amp });
-  let d = `M${dense[0].x.toFixed(1)},${dense[0].y.toFixed(1)}`;
-  for (let i = 1; i < dense.length - 1; i++) {
-    const mx = (dense[i].x + dense[i + 1].x) / 2;
-    const my = (dense[i].y + dense[i + 1].y) / 2;
-    d += ` Q${dense[i].x.toFixed(1)},${dense[i].y.toFixed(1)} ${mx.toFixed(1)},${my.toFixed(1)}`;
-  }
-  const end = dense[dense.length - 1];
-  d += ` L${end.x.toFixed(1)},${end.y.toFixed(1)}`;
-  return d;
+const f = (n: number) => n.toFixed(1);
+const line = (pts: P[], closed = false) =>
+  pts.map((p, i) => `${i ? "L" : "M"}${f(p.x)},${f(p.y)}`).join(" ") + (closed ? " Z" : "");
+
+// 열린 화살촉
+function head(p: P, ang: number, hl: number): string {
+  const a = 0.42;
+  return `M${f(p.x - Math.cos(ang - a) * hl)},${f(p.y - Math.sin(ang - a) * hl)} L${f(p.x)},${f(p.y)} L${f(
+    p.x - Math.cos(ang + a) * hl,
+  )},${f(p.y - Math.sin(ang + a) * hl)}`;
 }
 
-// 살짝 덜 닫히고 겹치는 손그림 동그라미
-function wobblyRing(c: P, rx: number, ry: number, rand: () => number): string {
-  const start = rand() * Math.PI * 2;
-  const sweep = Math.PI * 2 + 0.35 + rand() * 0.3;
-  const n = 22;
-  const pts: P[] = [];
-  for (let i = 0; i <= n; i++) {
-    const a = start + (sweep * i) / n;
-    const k = 1 + (rand() - 0.5) * 0.08 + (i / n) * 0.06;
-    pts.push({ x: c.x + Math.cos(a) * rx * k, y: c.y + Math.sin(a) * ry * k });
-  }
-  let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
-  for (let i = 1; i < pts.length - 1; i++) {
-    const mx = (pts[i].x + pts[i + 1].x) / 2;
-    const my = (pts[i].y + pts[i + 1].y) / 2;
-    d += ` Q${pts[i].x.toFixed(1)},${pts[i].y.toFixed(1)} ${mx.toFixed(1)},${my.toFixed(1)}`;
-  }
-  return d;
-}
-
-// 꺾은선을 따라 물결치는 선(흐름 표시). shift = 선 옆으로 평행 이동.
-function wavyAlong(pts: P[], amp: number, wave: number, shift: number, phase: number): { d: string; end: P; endAng: number } {
-  const dense: P[] = [];
-  let dist = 0;
+// 꺾은선 위 일정 간격마다 흐름 방향 꺾쇠
+function chevronsAlong(pts: P[], every: number, hl: number): string {
+  let d = "";
+  let carry = every * 0.5;
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i];
     const b = pts[i + 1];
-    const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-    const nx = -(b.y - a.y) / len;
-    const ny = (b.x - a.x) / len;
-    const n = Math.max(2, Math.round(len / 4));
-    for (let j = 0; j < n; j++) {
-      const t = j / n;
-      const off = shift + Math.sin(((dist + len * t) / wave) * Math.PI * 2 + phase) * amp;
-      dense.push({ x: a.x + (b.x - a.x) * t + nx * off, y: a.y + (b.y - a.y) * t + ny * off });
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    const ang = Math.atan2(b.y - a.y, b.x - a.x);
+    let t = carry;
+    while (t < len - hl) {
+      const p = { x: a.x + Math.cos(ang) * t, y: a.y + Math.sin(ang) * t };
+      d += " " + head(p, ang, hl);
+      t += every;
     }
-    dist += len;
+    carry = t - len;
   }
-  const a = pts[pts.length - 2];
-  const b = pts[pts.length - 1];
-  const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-  const end = { x: b.x + (-(b.y - a.y) / len) * shift, y: b.y + ((b.x - a.x) / len) * shift };
-  dense.push(end);
-  let d = `M${dense[0].x.toFixed(1)},${dense[0].y.toFixed(1)}`;
-  for (let i = 1; i < dense.length; i++) d += ` L${dense[i].x.toFixed(1)},${dense[i].y.toFixed(1)}`;
-  return { d, end, endAng: Math.atan2(b.y - a.y, b.x - a.x) };
+  return d;
 }
 
-function head(p: P, ang: number, hl: number): string {
-  const h1 = { x: p.x - Math.cos(ang - 0.45) * hl, y: p.y - Math.sin(ang - 0.45) * hl };
-  const h2 = { x: p.x - Math.cos(ang + 0.45) * hl, y: p.y - Math.sin(ang + 0.45) * hl };
-  return `M${h1.x.toFixed(1)},${h1.y.toFixed(1)} L${p.x.toFixed(1)},${p.y.toFixed(1)} L${h2.x.toFixed(1)},${h2.y.toFixed(1)}`;
-}
-
+type Seg = { d: string; dash?: string; faint?: boolean; hatch?: boolean };
+type Leader = { p: P; text: string; dash?: boolean; dot?: boolean; group: number };
 type Drawn = {
-  paths: { d: string; dash?: boolean; faint?: boolean; hatch?: boolean }[];
-  labels: { x: number; y: number; text: string; anchor?: "start" | "middle" | "end"; boxed?: boolean }[];
+  paths: Seg[];
+  dots: P[];
   badge?: { x: number; y: number; n: number };
 };
+
+const FONT = 11;
+const textW = (t: string) => Array.from(t).reduce((s, ch) => s + (ch.charCodeAt(0) > 0x2e80 ? FONT * 1.0 : FONT * 0.58), 0);
 
 export default function SpaceSketch({ shapes, resolve, compact = false, animate = true }: Props) {
   const ref = useRef<HTMLDivElement>(null);
@@ -136,10 +75,12 @@ export default function SpaceSketch({ shapes, resolve, compact = false, animate 
   }, []);
 
   const drawn: Drawn[] = [];
+  const leaders: Leader[] = [];
+  const flowLabels: { x: number; y: number; ang: number; text: string; group: number; mid?: boolean }[] = [];
   if (size && size.w > 0 && size.h > 0) {
     const { w, h } = size;
     const s = Math.min(w, h);
-    const amp = compact ? 0.6 : Math.max(1.2, s / 260);
+    const hl = compact ? 3.5 : Math.max(6, s / 60);
     const toPx = (p: SketchPt): P => ({ x: p[0] * w, y: p[1] * h });
     const at = (a: SketchAnchor): { p: P; isItem: boolean } | null => {
       if (typeof a === "string") {
@@ -148,25 +89,19 @@ export default function SpaceSketch({ shapes, resolve, compact = false, animate 
       }
       return { p: toPx(a), isItem: false };
     };
-    const clampLabel = (x: number, y: number) => ({
-      x: Math.min(Math.max(x, 8), w - 8),
-      y: Math.min(Math.max(y, 14), h - 6),
-    });
 
     shapes.forEach((sh, i) => {
-      const rand = rng(i * 7919 + 17);
-      const out: Drawn = { paths: [], labels: [] };
+      const out: Drawn = { paths: [], dots: [] };
       if (sh.t === "ring") {
         const c = at(sh.at);
         if (!c) return;
-        const rx = Math.max(compact ? 5 : 16, (sh.r ?? 0.06) * w);
-        const ry = rx * 0.78;
-        out.paths.push({ d: wobblyRing(c.p, rx, ry, rand) });
-        if (!compact) out.paths.push({ d: wobblyRing(c.p, rx * 1.04, ry * 1.02, rand), faint: true });
-        if (sh.label) {
-          const below = c.p.y + ry + 16 < h - 6;
-          out.labels.push({ ...clampLabel(c.p.x, below ? c.p.y + ry + 16 : c.p.y - ry - 8), text: sh.label });
-        }
+        // 정확한 점 + 가는 테두리 원(물건 크기)
+        const r = Math.min(Math.max(compact ? 4 : 10, (sh.r ?? 0.05) * w), w * 0.07);
+        out.paths.push({
+          d: `M${f(c.p.x + r)},${f(c.p.y)} A${f(r)},${f(r)} 0 1 1 ${f(c.p.x + r - 0.01)},${f(c.p.y - 0.5)}`,
+        });
+        out.dots.push(c.p);
+        if (sh.label) leaders.push({ p: { x: c.p.x, y: c.p.y - r }, text: sh.label, group: i });
       } else if (sh.t === "arrow") {
         const a = at(sh.from);
         const b = at(sh.to);
@@ -176,254 +111,286 @@ export default function SpaceSketch({ shapes, resolve, compact = false, animate 
         const len = Math.hypot(dx, dy) || 1;
         const ux = dx / len;
         const uy = dy / len;
-        // 물건에 붙은 끝은 동그라미에 겹치지 않게 조금 띄운다
-        const gap = compact ? 4 : 18;
+        const gap = compact ? 3 : 8;
         const p0 = a.isItem ? { x: a.p.x + ux * gap, y: a.p.y + uy * gap } : a.p;
         const p1 = b.isItem ? { x: b.p.x - ux * gap, y: b.p.y - uy * gap } : b.p;
-        // 살짝 휘게
-        const bend = (rand() - 0.5) * 0.25 * len;
-        const mid = { x: (p0.x + p1.x) / 2 - uy * bend, y: (p0.y + p1.y) / 2 + ux * bend };
-        out.paths.push({ d: wobblyPath([p0, mid, p1], amp * 0.7, rand), dash: sh.dash });
-        const hl = compact ? 4 : Math.max(9, s / 40);
-        const ang = Math.atan2(p1.y - mid.y, p1.x - mid.x);
-        const h1 = { x: p1.x - Math.cos(ang - 0.45) * hl, y: p1.y - Math.sin(ang - 0.45) * hl };
-        const h2 = { x: p1.x - Math.cos(ang + 0.45) * hl, y: p1.y - Math.sin(ang + 0.45) * hl };
-        out.paths.push({ d: `M${h1.x.toFixed(1)},${h1.y.toFixed(1)} L${p1.x.toFixed(1)},${p1.y.toFixed(1)} L${h2.x.toFixed(1)},${h2.y.toFixed(1)}` });
-        if (sh.label) out.labels.push({ ...clampLabel(mid.x, mid.y - 8), text: sh.label });
+        out.paths.push({ d: line([p0, p1]), dash: sh.dash ? "5 4" : undefined });
+        out.paths.push({ d: head(p1, Math.atan2(uy, ux), hl) });
+        if (sh.label) leaders.push({ p: { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 }, text: sh.label, group: i });
       } else if (sh.t === "flow") {
         const pts = sh.pts.map(toPx);
-        const light = sh.kind === "light";
-        const lines = compact ? [0] : [-9, 0, 9];
-        const hl = compact ? 3.5 : Math.max(7, s / 55);
-        lines.forEach((shift, k) => {
-          const amp2 = light ? 0 : compact ? 1.2 : 3.2;
-          const wave = sh.kind === "warm" ? 12 : 22;
-          const wl = wavyAlong(pts, amp2, wave, shift, k * 1.7);
-          out.paths.push({ d: wl.d, dash: light, faint: k !== 1 && lines.length > 1 });
-          if (!sh.blocked) out.paths.push({ d: head(wl.end, wl.endAng, hl), faint: k !== 1 && lines.length > 1 });
-        });
+        if (pts.length < 2) return;
+        const dash = sh.kind === "light" ? "2 5" : sh.kind === "warm" ? "8 4" : sh.kind === "sound" ? "1 4" : undefined;
+        out.paths.push({ d: line(pts), dash });
+        if (!compact) out.paths.push({ d: chevronsAlong(pts, Math.max(34, s / 7), hl * 0.8) });
+        const a = pts[pts.length - 2];
+        const b = pts[pts.length - 1];
+        const ang = Math.atan2(b.y - a.y, b.x - a.x);
         if (sh.blocked) {
-          // 끝에 막힘: 흐름을 가로지르는 굵은 막대
-          const a = pts[pts.length - 2];
-          const b = pts[pts.length - 1];
-          const ang = Math.atan2(b.y - a.y, b.x - a.x);
-          const half = compact ? 5 : 18;
+          // 끝에서 막힘: 흐름을 가로지르는 두 줄
+          const half = compact ? 4 : Math.max(9, s / 34);
           const px = Math.cos(ang + Math.PI / 2) * half;
           const py = Math.sin(ang + Math.PI / 2) * half;
-          out.paths.push({ d: wobblyPath([{ x: b.x - px, y: b.y - py }, { x: b.x + px, y: b.y + py }], amp * 0.5, rand) });
-          out.paths.push({ d: wobblyPath([{ x: b.x - px * 0.9 + Math.cos(ang) * 3, y: b.y - py * 0.9 + Math.sin(ang) * 3 }, { x: b.x + px * 0.9 + Math.cos(ang) * 3, y: b.y + py * 0.9 + Math.sin(ang) * 3 }], amp * 0.5, rand) });
+          const bx = Math.cos(ang) * 3;
+          const by = Math.sin(ang) * 3;
+          out.paths.push({
+            d: `M${f(b.x - px)},${f(b.y - py)} L${f(b.x + px)},${f(b.y + py)} M${f(b.x - px + bx)},${f(b.y - py + by)} L${f(b.x + px + bx)},${f(b.y + py + by)}`,
+          });
+        } else {
+          out.paths.push({ d: head(b, ang, hl * 1.2) });
         }
         if (sh.label) {
+          // 흐름 이름은 선을 따라 첫 구간 옆에 작게
           const p0 = pts[0];
-          out.labels.push({ ...clampLabel(p0.x, p0.y - 14), text: sh.label });
+          const p1 = pts[1];
+          const ang0 = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+          flowLabels.push({ x: p0.x, y: p0.y, ang: ang0, text: sh.label, group: i });
         }
       } else if (sh.t === "bring") {
         const c = at(sh.to);
         if (!c) return;
-        // 가장 가까운 가장자리에서 들어온다
-        const edges = [
-          { d: c.p.x, p: { x: 10, y: c.p.y } },
-          { d: w - c.p.x, p: { x: w - 10, y: c.p.y } },
-          { d: c.p.y, p: { x: c.p.x, y: 26 } },
-          { d: h - c.p.y, p: { x: c.p.x, y: h - 10 } },
-        ].sort((a, b) => a.d - b.d);
-        const from = edges[0].p;
-        const dx = c.p.x - from.x;
-        const dy = c.p.y - from.y;
-        const len = Math.hypot(dx, dy) || 1;
-        const gap = c.isItem ? (compact ? 4 : 18) : compact ? 2 : 6;
-        const end = { x: c.p.x - (dx / len) * gap, y: c.p.y - (dy / len) * gap };
-        const start = { x: from.x + (dx / len) * (compact ? 6 : 30), y: from.y + (dy / len) * (compact ? 6 : 30) };
-        out.paths.push({ d: wobblyPath([start, end], amp * 0.6, rand), dash: true });
-        out.paths.push({ d: head(end, Math.atan2(dy, dx), compact ? 4 : Math.max(9, s / 40)) });
-        const lx = Math.min(Math.max(from.x, 40), w - 40);
-        const ly = Math.min(Math.max(from.y + (edges[0].p.y >= h - 10 ? -8 : 6), 20), h - 10);
-        out.labels.push({ x: lx, y: ly, text: `+ ${sh.text}`, boxed: true });
+        out.dots.push(c.p);
+        leaders.push({ p: c.p, text: `+ ${sh.text}`, dash: true, group: i });
       } else if (sh.t === "dim") {
         const a = toPx(sh.from);
         const b = toPx(sh.to);
         const ang = Math.atan2(b.y - a.y, b.x - a.x);
-        const tx = Math.cos(ang + Math.PI / 2) * (compact ? 3 : 7);
-        const ty = Math.sin(ang + Math.PI / 2) * (compact ? 3 : 7);
-        out.paths.push({ d: `M${a.x.toFixed(1)},${a.y.toFixed(1)} L${b.x.toFixed(1)},${b.y.toFixed(1)}`, faint: true });
-        out.paths.push({ d: `M${(a.x - tx).toFixed(1)},${(a.y - ty).toFixed(1)} L${(a.x + tx).toFixed(1)},${(a.y + ty).toFixed(1)} M${(b.x - tx).toFixed(1)},${(b.y - ty).toFixed(1)} L${(b.x + tx).toFixed(1)},${(b.y + ty).toFixed(1)}` });
-        const mid = { x: (a.x + b.x) / 2 + tx * 2.2, y: (a.y + b.y) / 2 + ty * 2.2 + 4 };
-        out.labels.push({ ...clampLabel(mid.x, mid.y), text: sh.text });
+        const nx = Math.cos(ang + Math.PI / 2);
+        const ny = Math.sin(ang + Math.PI / 2);
+        const t = compact ? 2.5 : 5;
+        // 치수선 + 45° 끊음 표시 + 연장선
+        const tick = (p: P) =>
+          `M${f(p.x - Math.cos(ang + Math.PI / 4) * t)},${f(p.y - Math.sin(ang + Math.PI / 4) * t)} L${f(
+            p.x + Math.cos(ang + Math.PI / 4) * t,
+          )},${f(p.y + Math.sin(ang + Math.PI / 4) * t)} M${f(p.x - nx * t * 1.6)},${f(p.y - ny * t * 1.6)} L${f(
+            p.x + nx * t * 1.6,
+          )},${f(p.y + ny * t * 1.6)}`;
+        out.paths.push({ d: line([a, b]), faint: true });
+        out.paths.push({ d: `${tick(a)} ${tick(b)}` });
+        if (!compact)
+          flowLabels.push({
+            x: (a.x + b.x) / 2,
+            y: (a.y + b.y) / 2,
+            ang,
+            text: sh.text,
+            group: i,
+            mid: true,
+          });
       } else if (sh.t === "path") {
         const pts = sh.pts.map(toPx);
-        if (sh.hatch && !compact) out.paths.push({ d: wobblyPath(pts, 0, rand, true), hatch: true });
-        out.paths.push({ d: wobblyPath(pts, amp, rand, sh.closed), dash: sh.dash });
-        if (!compact && !sh.dash) out.paths.push({ d: wobblyPath(pts, amp, rand, sh.closed), faint: true });
+        if (pts.length < 2) return;
+        if (sh.hatch && !compact) out.paths.push({ d: line(pts, true), hatch: true });
+        out.paths.push({ d: line(pts, sh.closed), dash: sh.dash ? "5 4" : undefined });
         if (sh.label) {
-          const top = pts.reduce((m, p) => (p.y < m.y ? p : m), pts[0]);
           const cx = pts.reduce((sum, p) => sum + p.x, 0) / pts.length;
-          out.labels.push({ ...clampLabel(cx, top.y - 10), text: sh.label });
+          const cy = pts.reduce((sum, p) => sum + p.y, 0) / pts.length;
+          out.dots.push({ x: cx, y: cy });
+          leaders.push({ p: { x: cx, y: cy }, text: sh.label, group: i });
         }
       } else if (sh.t === "note") {
         const p = toPx(sh.at);
-        out.labels.push({ ...clampLabel(p.x, p.y), text: sh.text });
+        out.dots.push(p);
+        leaders.push({ p, text: sh.text, group: i });
       } else if (sh.t === "step") {
         const c = at(sh.at);
         if (!c) return;
-        const off = c.isItem ? (compact ? 7 : 22) : 0;
-        out.badge = { x: Math.min(c.p.x + off, w - 12), y: Math.max(c.p.y - off, 12), n: sh.n };
+        const off = c.isItem ? (compact ? 6 : 14) : 0;
+        out.badge = { x: Math.min(c.p.x + off, w - 10), y: Math.max(c.p.y - off, 10), n: sh.n };
       }
-      drawn.push(out);
+      drawn[i] = out;
     });
   }
 
-  const stroke = compact ? 1.1 : 2.2;
-  const fontSize = 13;
-
-  // 글자끼리 겹치면 위아래로 비켜 보고, 그래도 겹치면 뺀다.
+  // 지시선 배치: 점에서 비스듬히 올라가 가까운 쪽 가장자리로 가로선, 글자는 가로선 위.
+  type Placed = Leader & { side: "l" | "r"; ly: number; ex: number; tw: number };
+  const placedLeaders: Placed[] = [];
   if (!compact && size) {
-    const boxes: { x0: number; y0: number; x1: number; y1: number }[] = [];
-    const boxOf = (x: number, y: number, text: string) => {
-      const half = (text.length * fontSize * 0.92) / 2 + 3;
-      return { x0: x - half, y0: y - fontSize - 2, x1: x + half, y1: y + 4 };
-    };
-    const hits = (b: { x0: number; y0: number; x1: number; y1: number }) =>
-      boxes.some((o) => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
-    for (const dr of drawn) {
-      dr.labels = dr.labels.filter((l) => {
-        for (const dy of [0, fontSize + 6, -(fontSize + 6), 2 * (fontSize + 6)]) {
-          const y = Math.min(Math.max(l.y + dy, 14), size.h - 6);
-          const b = boxOf(l.x, y, l.text);
-          if (!hits(b)) {
-            boxes.push(b);
-            l.y = y;
-            return true;
-          }
-        }
-        return false;
-      });
+    const { w, h } = size;
+    const M = 8;
+    const gapY = FONT + 12;
+    const pre = leaders.map((l) => {
+      const tw = textW(l.text);
+      let side: "l" | "r" = l.p.x < w / 2 ? "l" : "r";
+      // 점이 글자 자리 안쪽에 묻히면 반대편으로
+      if (side === "l" && l.p.x < M + tw + 10 && w - l.p.x > M + tw + 10) side = "r";
+      else if (side === "r" && w - l.p.x < M + tw + 10 && l.p.x > M + tw + 10) side = "l";
+      return { ...l, side, tw, ly: Math.min(Math.max(l.p.y - 26, FONT + 6), h - 6), ex: 0 };
+    });
+    for (const side of ["l", "r"] as const) {
+      const col = pre.filter((l) => l.side === side).sort((a, b) => a.ly - b.ly);
+      for (let k = 1; k < col.length; k++) col[k].ly = Math.max(col[k].ly, col[k - 1].ly + gapY);
+      const over = col.length ? col[col.length - 1].ly - (h - 6) : 0;
+      if (over > 0) col.forEach((l) => (l.ly = Math.max(FONT + 6, l.ly - over)));
+      for (const l of col) {
+        const minEx = side === "l" ? M + l.tw + 6 : w - M - l.tw - 6;
+        l.ex = side === "l" ? Math.max(minEx, Math.min(l.p.x - 14, minEx + 24)) : Math.min(minEx, Math.max(l.p.x + 14, minEx - 24));
+        placedLeaders.push(l);
+      }
     }
   }
+
+  const stroke = compact ? 0.9 : 1.4;
+
+  const drawStyle = (delay: number) =>
+    animate
+      ? { strokeDashoffset: 1, animation: `sketchdraw 0.55s ease-out ${delay}s forwards` }
+      : undefined;
+  const fadeStyle = (delay: number) =>
+    animate ? { opacity: 0, animation: `sketchfade 0.4s ease-out ${delay}s forwards` } : undefined;
+  const delayOf = (group: number) => (animate ? group * 0.22 : 0);
 
   return (
     <div ref={ref} className="pointer-events-none absolute inset-0">
       {size && (
         <svg width={size.w} height={size.h} className="absolute inset-0 overflow-visible">
           <defs>
-            <filter id="chalkglow" x="-20%" y="-20%" width="140%" height="140%">
-              <feDropShadow dx="0" dy="0" stdDeviation="1.2" floodColor="#000" floodOpacity="0.55" />
+            <filter id="sketchshadow" x="-20%" y="-20%" width="140%" height="140%">
+              <feDropShadow dx="0" dy="0" stdDeviation="0.9" floodColor="#000" floodOpacity="0.7" />
             </filter>
-            <pattern id="chalkhatch" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(38)">
-              <line x1="0" y1="0" x2="0" y2="9" stroke="white" strokeWidth="1.3" strokeOpacity="0.55" />
+            <pattern id="chalkhatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line x1="0" y1="0" x2="0" y2="6" stroke="white" strokeWidth="0.8" strokeOpacity="0.6" />
             </pattern>
           </defs>
-          <g filter={compact ? undefined : "url(#chalkglow)"}>
+          <g filter="url(#sketchshadow)">
             {drawn.map((dr, i) => {
-              const delay = animate ? i * 0.28 : 0;
+              if (!dr) return null;
+              const delay = delayOf(i);
               return (
                 <g key={i}>
                   {dr.paths.map((p, j) =>
                     p.hatch ? (
+                      <path key={j} d={p.d} fill="url(#chalkhatch)" stroke="none" style={fadeStyle(delay + 0.3)} />
+                    ) : p.dash ? (
                       <path
                         key={j}
                         d={p.d}
-                        fill="url(#chalkhatch)"
-                        stroke="none"
-                        style={animate ? { opacity: 0, animation: `sketchfade 0.6s ease-out ${delay + 0.4}s forwards` } : undefined}
+                        fill="none"
+                        stroke="white"
+                        strokeWidth={stroke}
+                        strokeOpacity={p.faint ? 0.55 : 0.95}
+                        strokeDasharray={p.dash}
+                        strokeLinecap="round"
+                        style={fadeStyle(delay)}
                       />
                     ) : (
-                    <path
-                      key={j}
-                      d={p.d}
-                      fill="none"
-                      stroke="white"
-                      strokeWidth={p.faint ? stroke * 0.6 : stroke}
-                      strokeOpacity={p.faint ? 0.35 : 0.95}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      {...(p.dash
-                        ? {
-                            strokeDasharray: compact ? "2 3" : "6 7",
-                            style: animate
-                              ? { opacity: 0, animation: `sketchfade 0.5s ease-out ${delay}s forwards` }
-                              : undefined,
-                          }
-                        : {
-                            pathLength: 1,
-                            strokeDasharray: 1,
-                            style: animate
-                              ? { strokeDashoffset: 1, animation: `sketchdraw 0.6s ease-out ${delay + j * 0.08}s forwards` }
-                              : undefined,
-                          })}
-                    />
+                      <path
+                        key={j}
+                        d={p.d}
+                        fill="none"
+                        stroke="white"
+                        strokeWidth={p.faint ? stroke * 0.7 : stroke}
+                        strokeOpacity={p.faint ? 0.6 : 0.95}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        pathLength={1}
+                        strokeDasharray={1}
+                        style={drawStyle(delay + j * 0.06)}
+                      />
                     ),
                   )}
+                  {dr.dots.map((d, j) => (
+                    <circle key={`d${j}`} cx={d.x} cy={d.y} r={compact ? 1.4 : 2.4} fill="white" style={fadeStyle(delay)} />
+                  ))}
                   {dr.badge && (
-                    <g
-                      style={animate ? { opacity: 0, animation: `sketchfade 0.4s ease-out ${delay}s forwards` } : undefined}
-                    >
-                      <circle cx={dr.badge.x} cy={dr.badge.y} r={compact ? 4.5 : 10} fill="white" />
+                    <g style={fadeStyle(delay)}>
+                      <circle
+                        cx={dr.badge.x}
+                        cy={dr.badge.y}
+                        r={compact ? 3.5 : 8}
+                        fill="rgba(0,0,0,0.35)"
+                        stroke="white"
+                        strokeWidth={compact ? 0.8 : 1.2}
+                      />
                       {!compact && (
-                        <text
-                          x={dr.badge.x}
-                          y={dr.badge.y + 4}
-                          textAnchor="middle"
-                          fontSize={12}
-                          fontWeight={700}
-                          fill="black"
-                        >
+                        <text x={dr.badge.x} y={dr.badge.y + 3.5} textAnchor="middle" fontSize={10} fontWeight={600} fill="white">
                           {dr.badge.n}
                         </text>
                       )}
                     </g>
                   )}
-                  {!compact &&
-                    dr.labels.map((l, j) =>
-                      l.boxed ? (
-                        // 가져오는 재료: 흰 테두리 꼬리표
-                        <g
-                          key={`l${j}`}
-                          style={
-                            animate
-                              ? { opacity: 0, animation: `sketchfade 0.4s ease-out ${delay + 0.2}s forwards` }
-                              : undefined
-                          }
-                        >
-                          <rect
-                            x={l.x - (l.text.length * 12 * 0.92) / 2 - 7}
-                            y={l.y - 13}
-                            width={l.text.length * 12 * 0.92 + 14}
-                            height={21}
-                            rx={10.5}
-                            fill="rgba(0,0,0,0.6)"
-                            stroke="white"
-                            strokeWidth={1.4}
-                            strokeDasharray="4 3"
-                          />
-                          <text x={l.x} y={l.y + 2} textAnchor="middle" fontSize={12} fontWeight={700} fill="white">
-                            {l.text}
-                          </text>
-                        </g>
-                      ) : (
-                      <text
-                        key={`l${j}`}
-                        x={l.x}
-                        y={l.y}
-                        textAnchor={l.anchor ?? "middle"}
-                        fontSize={fontSize}
-                        fontWeight={600}
-                        fill="white"
-                        stroke="rgba(0,0,0,0.65)"
-                        strokeWidth={3}
-                        paintOrder="stroke"
-                        style={
-                          animate
-                            ? { opacity: 0, animation: `sketchfade 0.4s ease-out ${delay + 0.35}s forwards` }
-                            : undefined
-                        }
-                      >
-                        {l.text}
-                      </text>
-                      ),
-                    )}
                 </g>
               );
             })}
+
+            {/* 지시선 + 글 */}
+            {placedLeaders.map((l, k) => {
+              const delay = delayOf(l.group) + 0.25;
+              const M = 8;
+              const tailEnd = l.side === "l" ? M : size.w - M;
+              const d = `M${f(l.p.x)},${f(l.p.y)} L${f(l.ex)},${f(l.ly)} L${f(tailEnd)},${f(l.ly)}`;
+              return (
+                <g key={`ld${k}`}>
+                  {l.dash ? (
+                    <path d={d} fill="none" stroke="white" strokeWidth={1} strokeDasharray="4 3" style={fadeStyle(delay)} />
+                  ) : (
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke="white"
+                      strokeWidth={0.9}
+                      strokeOpacity={0.9}
+                      pathLength={1}
+                      strokeDasharray={1}
+                      style={drawStyle(delay)}
+                    />
+                  )}
+                  <text
+                    x={l.side === "l" ? M + 1 : size.w - M - 1}
+                    y={l.ly - 4}
+                    textAnchor={l.side === "l" ? "start" : "end"}
+                    fontSize={FONT}
+                    fontWeight={500}
+                    fill="white"
+                    style={fadeStyle(delay + 0.2)}
+                  >
+                    {l.text}
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* 흐름 이름 · 치수: 선을 따라 */}
+            {!compact &&
+              flowLabels.map((l, k) => {
+                let ang = (l.ang * 180) / Math.PI;
+                // 세로에 가까운 선은 글을 눕히지 않고 시작점 옆에 가로로
+                if (Math.abs(Math.sin(l.ang)) > 0.5) {
+                  const right = l.x < size.w / 2;
+                  return (
+                    <text
+                      key={`fl${k}`}
+                      x={l.x + (right ? 8 : -8)}
+                      y={l.mid ? l.y + 4 : l.y + 10}
+                      textAnchor={right ? "start" : "end"}
+                      fontSize={FONT - 1}
+                      fontWeight={500}
+                      fill="white"
+                      style={fadeStyle(delayOf(l.group) + 0.4)}
+                    >
+                      {l.text}
+                    </text>
+                  );
+                }
+                const flip = ang > 90 || ang < -90;
+                if (flip) ang += 180;
+                const nx = Math.cos(l.ang - Math.PI / 2) * 6;
+                const ny = Math.sin(l.ang - Math.PI / 2) * 6;
+                const ox = flip ? -nx : nx;
+                const oy = flip ? -ny : ny;
+                return (
+                  <text
+                    key={`fl${k}`}
+                    transform={`translate(${f(l.x + ox)},${f(l.y + oy)}) rotate(${f(ang)})`}
+                    textAnchor={l.mid ? "middle" : flip ? "end" : "start"}
+                    fontSize={FONT - 1}
+                    fontWeight={500}
+                    fill="white"
+                    style={fadeStyle(delayOf(l.group) + 0.4)}
+                  >
+                    {l.text}
+                  </text>
+                );
+              })}
           </g>
         </svg>
       )}
