@@ -64,7 +64,9 @@ export type Spot = {
   x: number;
   y: number;
 };
-export type SpotsResult = { spots: Spot[] };
+// 적용할 곳: 고칠 만한 자리(불편이 생기는 곳, 또는 하고 싶은 일을 할 자리). 장면 안 구간.
+export type SpotTarget = { id: string; label: string; box: [number, number, number, number] };
+export type SpotsResult = { spots: Spot[]; targets?: SpotTarget[] };
 
 export type SpotDetail = { note: string; traits: string[] };
 

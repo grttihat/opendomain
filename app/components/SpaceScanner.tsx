@@ -3,12 +3,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useIdea } from "../state/IdeaContext";
 import { apiPath } from "@/lib/apiPath";
-import { itemKey, type SketchPt, type SketchShape, type Spot, type SpotDetail } from "@/lib/spaceScan";
+import {
+  itemKey,
+  type SketchPt,
+  type SketchShape,
+  type Spot,
+  type SpotDetail,
+  type SpotTarget,
+} from "@/lib/spaceScan";
 import SpaceSketch from "./SpaceSketch";
 
 // 공간 모드 (라이브): 하고 싶은 일 → 카메라 화면 하나에서 끝난다.
 //
-//  1. 보고 싶은 곳을 비추고 화면을 톡 = "AI야, 이 장면 봐" 신호.
+//  1. 천천히 둘러보다 잠깐 멈추면, 아직 안 본 곳일 때 알아서 장면을 찍는다
+//     (자동 찾기). 이미 본 장면과 절반 넘게 겹치면 건너뛴다. 톡 = 지금 바로 찍기.
 //  2. 그 장면을 /api/space-spots 로 보낸다(이름+위치만, 3~5초).
 //     그동안 빛줄기가 화면을 훑는다.
 //  3. 결과가 오면 사물 위에 하얀 점이 하나씩 뜬다.
@@ -21,6 +29,14 @@ import SpaceSketch from "./SpaceSketch";
 // 사진은 메모리에만 두고 닫으면 버린다.
 
 const MAX_SCENES = 8;
+// 자동 찾기: 화면이 이만큼(대비 대비 차이) 안 변하면 "멈춤"
+const STILL_RATIO = 0.16;
+const STOP_MS = 600; // "멈춰 주세요" 뒤 이만큼 멈추면 찍는다
+const GLANCE_MS = 1400; // 훑어보기 간격
+const GLANCE_KEEP_MS = 9000; // "멈춰 주세요"를 이만큼 지나면 거둔다
+const SEEN_OVERLAP = 0.55; // 이미 본 장면과 이만큼 겹치면 건너뜀
+const MIN_CONTRAST = 5; // 벽 한 면·가린 렌즈처럼 밋밋하면 안 찍음
+const TOPIC_MIN_SCENES = 2; // 주제 없이 이만큼 보면 주제 후보를 띄운다
 const MAX_INFLIGHT = 2;
 const TRACK_MS = 120;
 const FW = 96; // 추적용 축소본 (정밀)
@@ -34,7 +50,7 @@ const LOST_RATIO = 0.35;
 const FULL_SEARCH_EVERY_MS = 700;
 const DEDUPE_DIST = 0.07; // 같은 이름의 점이 이보다 가까우면 하나만
 const FOUND_SHOW_MS = 2500;
-const GUIDE_KEY = "spaceLiveGuideSeen3";
+const GUIDE_KEY = "spaceLiveGuideSeen5";
 // 찾은 것이 이만큼 모이고 읽는 중인 장면이 없으면 AI가 먼저 아이디어를 낸다(한 번).
 const AUTO_SUGGEST_MIN = 6;
 // 그 뒤로 이만큼 더 찾으면 "새로 찾은 것으로 다시 제안"을 띄운다.
@@ -51,6 +67,21 @@ type Scene = {
   error?: string;
   // 사진첩에서 고른 사진: 카메라 화면과 추적하지 않고 크게 보기에서만 점을 띄운다.
   album?: boolean;
+  // 적용할 곳(고칠 만한 자리)
+  targets?: SpotTarget[];
+};
+type PlacedTarget = { key: string; sceneId: number; label: string; left: number; top: number; w: number; h: number };
+type GlanceView = { left: number; top: number; w: number; h: number; hint: string; kind: "material" | "problem" };
+// 재료 카드: 장면을 읽은 뒤 아이디어 재료마다 원리 → 아이디어, 어디에, 필요한 것
+type IdeaCard = {
+  key: string;
+  sceneId: number;
+  ref: string;
+  name: string;
+  principle: string;
+  idea: string;
+  where: { ref: string | null; text: string } | null;
+  need: { refs: string[]; text: string } | null;
 };
 type TrackState = { cx: number; cy: number; sx: number; sy: number; ok: boolean; lastFull: number };
 type Placed = {
@@ -209,17 +240,17 @@ function track(
 
 // ── 사진 ─────────────────────────────────────────────────
 
-function captureJpeg(v: HTMLVideoElement): string | null {
+function captureJpeg(v: HTMLVideoElement, max = 1024, quality = 0.72): string | null {
   const long = Math.max(v.videoWidth, v.videoHeight);
   if (!long) return null;
-  const scale = Math.min(1, 1024 / long);
+  const scale = Math.min(1, max / long);
   const c = document.createElement("canvas");
   c.width = Math.round(v.videoWidth * scale);
   c.height = Math.round(v.videoHeight * scale);
   const ctx = c.getContext("2d");
   if (!ctx) return null;
   ctx.drawImage(v, 0, 0, c.width, c.height);
-  return c.toDataURL("image/jpeg", 0.72);
+  return c.toDataURL("image/jpeg", quality);
 }
 
 // 점 주변을 잘라 자세히 보기용으로.
@@ -304,6 +335,8 @@ function SpotDot({
   lit,
   num,
   bare,
+  dim,
+  faint,
   onSelect,
 }: {
   p: Placed;
@@ -312,9 +345,34 @@ function SpotDot({
   num?: number;
   // 스케치가 이미 글로 가리키는 점: 이름표 없이 누를 자리만
   bare?: boolean;
+  // 고른 주제와 상관없는 점: 흐리게
+  dim?: boolean;
+  // 카드가 안 붙은 물건: 이름 없이 작은 점(눌러 볼 수는 있음)
+  faint?: boolean;
   onSelect: () => void;
 }) {
   const cond = p.spot.kind === "cond";
+  if (faint && !selected && !lit) {
+    return (
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelect();
+        }}
+        aria-label={p.spot.name}
+        className="absolute flex h-7 w-7 items-center justify-center"
+        style={{
+          left: p.px,
+          top: p.py,
+          transform: "translate(-50%, -50%)",
+          animation: `spotin 0.35s ease-out ${p.delay}ms both`,
+          transition: "left 0.12s linear, top 0.12s linear",
+        }}
+      >
+        <span className="h-1.5 w-1.5 rounded-full bg-white/70 shadow-[0_0_0_1.5px_rgba(0,0,0,0.35)]" />
+      </button>
+    );
+  }
   if (bare && !selected) {
     return (
       <button
@@ -367,7 +425,7 @@ function SpotDot({
         e.stopPropagation();
         onSelect();
       }}
-      className="absolute flex flex-col items-center"
+      className={`absolute flex flex-col items-center ${dim && !selected ? "opacity-35" : ""}`}
       style={{
         left: p.px,
         top: p.py,
@@ -454,6 +512,20 @@ export default function SpaceScanner({
   const [lostReading, setLostReading] = useState(false);
   const [camError, setCamError] = useState<string | null>(null);
   const [flash, setFlash] = useState(0);
+  // 자동 찾기(멈추면 AI가 봄). 끄면 톡으로만.
+  const [autoScan, setAutoScan] = useState(true);
+  const [glanceView, setGlanceView] = useState<GlanceView | null>(null);
+  const [placedTargets, setPlacedTargets] = useState<PlacedTarget[]>([]);
+  const [cards, setCards] = useState<IdeaCard[]>([]);
+  const [ideasBusy, setIdeasBusy] = useState(0);
+  const [activeCard, setActiveCard] = useState<string | null>(null);
+  // 주제 없이 둘러볼 때 AI가 짚은 주제 후보, 고른 주제에 쓸 만한 점
+  const [topics, setTopics] = useState<
+    { status: "loading" | "done" | "error"; list: { goal: string; clue: string }[] } | null
+  >(null);
+  // 주제 후보에서 고른 주제: 그 해결 조건에 맞는 점만 밝게 남긴다.
+  const [topicFocus, setTopicFocus] = useState<string | null>(null);
+  const [topicsHidden, setTopicsHidden] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   const [selected, setSelected] = useState<Selected | null>(null);
@@ -507,6 +579,26 @@ export default function SpaceScanner({
   const tracksRef = useRef<Map<number, TrackState>>(new Map());
   const queueRef = useRef<Scene[]>([]);
   const inflightRef = useRef(0);
+  const prevThumbsRef = useRef<Thumbs | null>(null);
+  const stillSinceRef = useRef(0);
+  const lastAutoRef = useRef(0);
+  const glanceRef = useRef<{
+    thumbs: Thumbs;
+    st: TrackState;
+    box: [number, number, number, number];
+    hint: string;
+    kind: "material" | "problem";
+    at: number;
+  } | null>(null);
+  const glanceBusyRef = useRef(false);
+  const lastGlanceRef = useRef(0);
+  const seenHereRef = useRef(false);
+  const glanceSendRef = useRef<(thumbs: Thumbs) => void>(() => {});
+  const ideasRef = useRef<(sceneId: number) => void>(() => {});
+  const cardsRef = useRef<IdeaCard[]>([]);
+  const autoGateRef = useRef(false);
+  const captureRef = useRef<(auto: boolean) => void>(() => {});
+  const topicsAtRef = useRef(0);
   const goalRef = useRef(goal);
   const sessionRef = useRef(0);
 
@@ -529,6 +621,20 @@ export default function SpaceScanner({
     setTargetScene(null);
     resultsCacheRef.current = {};
     setPartners(null);
+    setTopics(null);
+    setTopicFocus(null);
+    setCards([]);
+    cardsRef.current = [];
+    setActiveCard(null);
+    setIdeasBusy(0);
+    setGlanceView(null);
+    setPlacedTargets([]);
+    glanceRef.current = null;
+    glanceBusyRef.current = false;
+    setTopicsHidden(false);
+    topicsAtRef.current = 0;
+    prevThumbsRef.current = null;
+    stillSinceRef.current = 0;
     setNeeds(null);
     setNeedsOpen(false);
     setAngles({});
@@ -602,11 +708,12 @@ export default function SpaceScanner({
         .then(async (res) => {
           const json = await res.json();
           if (!res.ok) throw new Error(json.error ?? `오류 ${res.status}`);
-          return json as { spots: Spot[] };
+          return json as { spots: Spot[]; targets?: SpotTarget[] };
         })
         .then((r) => {
           if (session !== sessionRef.current) return;
-          updateScene(scene.id, { status: "done", spots: r.spots, doneAt: Date.now() });
+          updateScene(scene.id, { status: "done", spots: r.spots, targets: r.targets ?? [], doneAt: Date.now() });
+          ideasRef.current(scene.id);
         })
         .catch((err) => {
           if (session !== sessionRef.current) return;
@@ -640,6 +747,15 @@ export default function SpaceScanner({
       setNeedsOpen(false);
       return;
     }
+    if (activeCard) {
+      setActiveCard(null);
+      return;
+    }
+    captureScene(false);
+  };
+
+  // 지금 화면을 장면으로 찍어 AI에게 보낸다. auto = 멈춰서 알아서 찍음(번쩍임 없음).
+  const captureScene = (auto: boolean) => {
     const v = videoRef.current;
     if (!v || v.readyState < 2 || !v.videoWidth) return;
     if (scenesRef.current.length >= MAX_SCENES) return;
@@ -658,10 +774,98 @@ export default function SpaceScanner({
     const next = [...scenesRef.current, scene];
     scenesRef.current = next;
     setScenes(next);
-    setFlash((n) => n + 1);
+    if (!auto) setFlash((n) => n + 1);
+    else lastAutoRef.current = performance.now();
     queueRef.current.push(scene);
     pump();
   };
+  captureRef.current = captureScene;
+
+  // 훑어보기: 작은 화면을 보내 "여기 멈출 만한가"만 묻는다.
+  const sendGlance = (thumbs: Thumbs) => {
+    const v = videoRef.current;
+    if (!v || glanceBusyRef.current) return;
+    const dataUrl = captureJpeg(v, 384, 0.6);
+    if (!dataUrl) return;
+    const session = sessionRef.current;
+    glanceBusyRef.current = true;
+    const seen = Array.from(
+      new Set(scenesRef.current.flatMap((s) => s.spots.filter((p) => p.kind === "item").map((p) => p.name))),
+    ).slice(0, 30);
+    fetch(apiPath("/api/space-glance"), {
+      method: "POST",
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        image: { mediaType: "image/jpeg", data: dataUrl },
+        goal: goalRef.current.trim() || null,
+        seen,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((r: { material?: boolean; problem?: boolean; box?: [number, number, number, number] | null; hint?: string } | null) => {
+        if (session !== sessionRef.current || !r || !r.box || !(r.material || r.problem)) return;
+        if (!autoGateRef.current || scenesRef.current.length >= MAX_SCENES) return;
+        glanceRef.current = {
+          thumbs,
+          st: { cx: 0, cy: 0, sx: 0, sy: 0, ok: true, lastFull: performance.now() },
+          box: r.box,
+          hint: r.hint ?? "",
+          kind: r.problem && !r.material ? "problem" : "material",
+          at: performance.now(),
+        };
+      })
+      .catch(() => {})
+      .finally(() => {
+        glanceBusyRef.current = false;
+        lastGlanceRef.current = performance.now();
+      });
+  };
+  glanceSendRef.current = sendGlance;
+
+  // 장면을 읽은 직후: 그 장면에서 아이디어 재료가 될 것마다 카드(원리 → 아이디어).
+  const fetchIdeas = (sceneId: number) => {
+    const scene = scenesRef.current.find((s) => s.id === sceneId);
+    if (!scene) return;
+    const materials = scene.spots
+      .filter((p) => p.kind === "item")
+      .map((p) => ({ ref: refOf(scene.id, p), name: p.name }));
+    if (!materials.length) return;
+    const session = sessionRef.current;
+    const g = goalRef.current.trim();
+    const all = scenesRef.current;
+    const others = Array.from(
+      new Set(all.filter((s) => s.id !== sceneId).flatMap((s) => s.spots.filter((p) => p.kind === "item").map((p) => p.name))),
+    ).slice(0, 30);
+    const targets = all.flatMap((s) => (s.targets ?? []).map((t) => ({ ref: `${s.id}:${t.id}`, name: t.label })));
+    const conds = all.flatMap((s) =>
+      s.spots.filter((p) => p.kind === "cond").map((p) => ({ ref: refOf(s.id, p), name: `${p.name}: ${p.detail ?? ""}` })),
+    );
+    const done = cardsRef.current.map((c) => c.name);
+    setIdeasBusy((n) => n + 1);
+    fetch(apiPath("/api/space-ideas"), {
+      method: "POST",
+      headers: apiHeaders(),
+      body: JSON.stringify({ goal: g || null, materials, others, targets, conds, done }),
+    })
+      .then((res) => (res.ok ? res.json() : { cards: [] }))
+      .then((r: { cards?: Omit<IdeaCard, "key" | "sceneId" | "name">[] }) => {
+        if (session !== sessionRef.current || goalRef.current.trim() !== g) return;
+        const names = new Map(materials.map((m) => [m.ref, m.name]));
+        const add: IdeaCard[] = (r.cards ?? [])
+          .filter((c) => names.has(c.ref))
+          .map((c) => ({ ...c, key: `${c.ref}@${g}`, sceneId, name: names.get(c.ref)! }));
+        const have = new Set(cardsRef.current.map((c) => itemKey(c.name)));
+        const fresh = add.filter((c) => !have.has(itemKey(c.name)));
+        if (!fresh.length) return;
+        cardsRef.current = [...fresh, ...cardsRef.current];
+        setCards(cardsRef.current);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (session === sessionRef.current) setIdeasBusy((n) => Math.max(0, n - 1));
+      });
+  };
+  ideasRef.current = fetchIdeas;
 
   // 사진첩에서 고른 사진을 장면으로. 카메라와 추적하지 않으니 크게 보기로 바로 연다.
   const albumInputRef = useRef<HTMLInputElement>(null);
@@ -761,13 +965,18 @@ export default function SpaceScanner({
       const v = videoRef.current;
       const stage = stageRef.current;
       if (!v || !stage || v.readyState < 2 || !v.videoWidth) return;
-      const list = scenesRef.current.filter(
-        (s) => s.status === "reading" || (s.status === "done" && s.spots.length),
-      );
-      if (!list.length) return;
+      // 찾은 게 없던 장면도 "이미 본 곳"을 알려면 추적한다.
+      const list = scenesRef.current.filter((s) => !s.album && (s.status === "reading" || s.status === "done"));
       const cur = thumbsOf(v);
       if (!cur) return;
       const t = performance.now();
+
+      // 자동 찾기: 화면이 멈췄는지(직전 프레임과 비교)
+      const prev = prevThumbsRef.current;
+      prevThumbsRef.current = cur;
+      const moving = !prev || meanDiff(cur.coarse, prev.coarse, CW, CH, 0, 0) > STILL_RATIO * cur.contrast;
+      if (moving) stillSinceRef.current = t;
+
       let fullBudget = 1;
       for (const s of list) {
         const st = tracksRef.current.get(s.id);
@@ -783,6 +992,61 @@ export default function SpaceScanner({
           const r = track(cur, s.thumbs, null);
           if (r.diff <= lostAt) Object.assign(st, { cx: r.cx, cy: r.cy, sx: r.sx, sy: r.sy, ok: true });
         }
+      }
+
+      // 자동 찾기: 움직이는 동안 훑어보기(작은 화면) → 쓸 만한 구간이 보이면
+      // "멈춰 주세요" → 멈추면 그때 장면을 찍어 읽는다. 이미 본 곳은 훑지 않는다.
+      const g = glanceRef.current;
+      if (g) {
+        const r = track(cur, g.thumbs, g.st);
+        if (!autoGateRef.current || r.diff > LOST_RATIO * g.thumbs.contrast || t - g.at > GLANCE_KEEP_MS) {
+          glanceRef.current = null;
+          lastGlanceRef.current = t;
+        } else {
+          Object.assign(g.st, { cx: r.cx, cy: r.cy, sx: r.sx, sy: r.sy });
+          if (
+            !moving &&
+            t - stillSinceRef.current > STOP_MS &&
+            inflightRef.current < MAX_INFLIGHT &&
+            !queueRef.current.length
+          ) {
+            glanceRef.current = null;
+            lastGlanceRef.current = t;
+            captureRef.current(true);
+          }
+        }
+      } else if (
+        autoGateRef.current &&
+        !glanceBusyRef.current &&
+        t - lastGlanceRef.current > GLANCE_MS &&
+        cur.contrast >= MIN_CONTRAST &&
+        !queueRef.current.length &&
+        inflightRef.current < MAX_INFLIGHT
+      ) {
+        lastGlanceRef.current = t;
+        const overlap = (st: TrackState) => (1 - Math.abs(st.sx)) * (1 - Math.abs(st.sy));
+        let seen = list.some((s) => {
+          const st = tracksRef.current.get(s.id);
+          return st?.ok && overlap(st) >= SEEN_OVERLAP;
+        });
+        // 놓친 장면 중에 사실 지금 화면인 게 있는지 넓게 한 번 더
+        if (!seen) {
+          for (const s of list) {
+            const st = tracksRef.current.get(s.id);
+            if (!st || st.ok) continue;
+            const r = track(cur, s.thumbs, null);
+            st.lastFull = t;
+            if (r.diff <= LOST_RATIO * s.thumbs.contrast) {
+              Object.assign(st, { cx: r.cx, cy: r.cy, sx: r.sx, sy: r.sy, ok: true });
+              if (overlap(st) >= SEEN_OVERLAP) {
+                seen = true;
+                break;
+              }
+            }
+          }
+        }
+        seenHereRef.current = seen;
+        if (!seen) glanceSendRef.current(cur);
       }
 
       // 장면 좌표 → 화면 좌표 (object-cover)
@@ -859,6 +1123,44 @@ export default function SpaceScanner({
         const h = v.videoHeight * k;
         setSketchBox({ left: ox - skTrack.sx * w, top: oy - skTrack.sy * h, w, h, ok: skTrack.ok });
       }
+
+      // 훑어보기가 짚은 구간: 화면 좌표로
+      const gl = glanceRef.current;
+      if (!gl) setGlanceView(null);
+      else {
+        const w = v.videoWidth * k;
+        const h = v.videoHeight * k;
+        setGlanceView({
+          left: ox + (gl.box[0] - gl.st.sx) * w,
+          top: oy + (gl.box[1] - gl.st.sy) * h,
+          w: (gl.box[2] - gl.box[0]) * w,
+          h: (gl.box[3] - gl.box[1]) * h,
+          hint: gl.hint,
+          kind: gl.kind,
+        });
+      }
+
+      // 적용할 곳(장면마다 0~2개): 점과 같은 변환
+      const tOut: PlacedTarget[] = [];
+      for (const s of list) {
+        if (s.status !== "done" || !s.targets?.length) continue;
+        const st = tracksRef.current.get(s.id);
+        if (!st?.ok) continue;
+        for (const tg of s.targets) {
+          const w = v.videoWidth * k;
+          const h = v.videoHeight * k;
+          tOut.push({
+            key: `${s.id}:${tg.id}`,
+            sceneId: s.id,
+            label: tg.label,
+            left: ox + (tg.box[0] - st.sx) * w,
+            top: oy + (tg.box[1] - st.sy) * h,
+            w: (tg.box[2] - tg.box[0]) * w,
+            h: (tg.box[3] - tg.box[1]) * h,
+          });
+        }
+      }
+      setPlacedTargets(tOut);
 
       const reading = list.filter((s) => s.status === "reading" && !s.album);
       setLostReading(
@@ -1091,6 +1393,11 @@ export default function SpaceScanner({
     setSelected(null);
     setResultsOpen(false);
     setNeedsOpen(true);
+    loadNeeds(g);
+  };
+
+  // 해결 조건을 받아 둔다(시트는 안 엶). 조건마다 이미 찾은 것 중 맞는 물건도 함께 온다.
+  const loadNeeds = (g: string) => {
     if (needs && needs.goal === g && needs.status !== "error") return;
     const session = sessionRef.current;
     const { items, conds } = collectInventory(new Set());
@@ -1191,8 +1498,16 @@ export default function SpaceScanner({
 
   const saveGoal = (text: string, rerun: boolean) => {
     const t = text.trim();
+    const changed = t !== goalRef.current.trim();
     setGoal(t);
     goalRef.current = t;
+    if (changed) {
+      // 주제가 바뀌면 재료 카드를 그 주제에 맞춰 다시
+      cardsRef.current = [];
+      setCards([]);
+      setActiveCard(null);
+      for (const s of scenesRef.current) if (s.status === "done") fetchIdeas(s.id);
+    }
     setGoalEdit(null);
     if (rerun) runSolve(t);
   };
@@ -1210,12 +1525,21 @@ export default function SpaceScanner({
   // 지금 빛나야 할 점들: 고른 점이 있으면 그것, 아니면 고른 해결책의 재료.
   const activeResult =
     results?.status === "done" && activeIdx !== null ? results.list[activeIdx] ?? null : null;
-  const litRefs = new Set<string>(activeResult ? activeResult.uses : tray.map((p) => p.ref));
+  // 누른 재료 카드: 그 재료 점 + 필요한 설치 조건 + 적용할 곳을 함께 켠다.
+  const card = !activeResult && activeCard ? cards.find((c) => c.key === activeCard) ?? null : null;
+  const cardNeedRefs = new Set(card?.need?.refs ?? []);
+  const litRefs = new Set<string>(
+    activeResult ? activeResult.uses : card ? [card.ref] : tray.map((p) => p.ref),
+  );
   focusRef.current = selected
     ? [selected]
     : activeResult
       ? activeResult.uses.map((r) => spotByRef.get(r)).filter((x): x is Selected => Boolean(x))
-      : [];
+      : card
+        ? [card.ref, ...Array.from(cardNeedRefs)].map((r) => spotByRef.get(r)).filter((x): x is Selected => Boolean(x))
+        : [];
+  // 재료 카드가 붙은 물건(이름 기준): 화면에 흰 점 + 이름으로
+  const cardKeys = new Set(cards.map((c) => itemKey(c.name)));
   // 스케치: 고칠 곳이 있으면 그 장면에, 없으면 재료가 가장 많이 든 장면에 그린다.
   const sketchKey = activeResult && results?.at ? `${results.at}:${activeIdx}` : null;
   let sketchSceneId: number | null = null;
@@ -1318,15 +1642,80 @@ export default function SpaceScanner({
     scenes.flatMap((s) => s.spots.filter((p) => p.kind === "item").map((p) => itemKey(p.name))),
   ).size;
   const readingNow = scenes.some((s) => s.status === "reading");
+  const doneCamScenes = scenes.filter((s) => !s.album && s.status === "done").length;
+
+  // 자동 찾기는 다른 걸 보고 있을 때(시트·크게 보기·해결책 그림)는 쉰다.
+  autoGateRef.current =
+    autoScan &&
+    open &&
+    phase === "live" &&
+    !camError &&
+    !guideOpen &&
+    !listOpen &&
+    goalEdit === null &&
+    photoScene === null &&
+    !selected &&
+    !resultsOpen &&
+    !needsOpen &&
+    !combineMode &&
+    !activeResult &&
+    !activeCard &&
+    scenes.length < MAX_SCENES;
+
+  // 주제 없이 둘러볼 때: 장면이 쌓이면 "풀어 볼 만한 것" 후보를 짚어 준다(장면 2개 더 보면 갱신).
+  useEffect(() => {
+    if (!open || phase !== "live" || goal.trim() || readingNow) return;
+    if (doneCamScenes < TOPIC_MIN_SCENES || doneCamScenes - topicsAtRef.current < 2) return;
+    if (topics?.status === "loading") return;
+    topicsAtRef.current = doneCamScenes;
+    const session = sessionRef.current;
+    const { items, conds } = collectInventory(new Set());
+    setTopics((t) => ({ status: "loading", list: t?.list ?? [] }));
+    fetch(apiPath("/api/space-topics"), {
+      method: "POST",
+      headers: apiHeaders(),
+      body: JSON.stringify({
+        items: items.map(({ ref, name }) => ({ ref, name })),
+        conds: conds.map(({ ref, kind, detail }) => ({ ref, kind, detail })),
+      }),
+    })
+      .then(async (res) => {
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error ?? `오류 ${res.status}`);
+        return json as { topics: { goal: string; clue: string }[] };
+      })
+      .then((r) => {
+        if (session === sessionRef.current) setTopics({ status: "done", list: r.topics });
+      })
+      .catch(() => {
+        if (session === sessionRef.current) setTopics((t) => ({ status: "error", list: t?.list ?? [] }));
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, phase, goal, readingNow, doneCamScenes]);
+
+  const pickTopic = (tp: { goal: string }) => {
+    saveGoal(tp.goal, false);
+    setTopicFocus(tp.goal);
+    loadNeeds(tp.goal);
+  };
+  // 고른 주제의 해결 조건이 오면, 어느 조건에도 안 맞는 물건 점은 흐리게.
+  const topicRefs =
+    topicFocus && topicFocus === goal.trim() && needs?.goal === topicFocus && needs.status === "done"
+      ? new Set(needs.list.flatMap((c) => c.found))
+      : null;
+  const dimRef = (ref: string, kind: Spot["kind"]) =>
+    Boolean(topicRefs && kind === "item" && !activeResult && !tray.length && !topicRefs.has(ref));
 
   // AI 선제안: 충분히 찾았고 읽는 중인 장면이 없으면 한 번 알아서.
   useEffect(() => {
     if (!open || phase !== "live" || autoRanRef.current) return;
     if (readingNow || uniqueItemCount < AUTO_SUGGEST_MIN || results) return;
+    // 주제 없이 자동으로 둘러볼 때는 주제 후보를 먼저 보이고, 장면이 더 쌓이면 조합 제안
+    if (!goal.trim() && autoScan && doneCamScenes < TOPIC_MIN_SCENES + 2) return;
     autoRanRef.current = true;
     runSolve(undefined, undefined, { auto: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, phase, readingNow, uniqueItemCount, results]);
+  }, [open, phase, readingNow, uniqueItemCount, results, doneCamScenes]);
 
   // 해결 조건을 세운 뒤 새 물건을 찾으면, 조건별로 맞는 물건을 다시 맞춰 본다.
   useEffect(() => {
@@ -1385,6 +1774,11 @@ export default function SpaceScanner({
           : `${tray.length}개 골랐어요 · 아래 '조합하기'`,
       tone: "busy",
     };
+  else if (glanceView && !readingScenes.length)
+    status = {
+      text: glanceView.kind === "problem" ? "고칠 게 보여요 · 여기서 멈춰 주세요" : "쓸 만한 게 보여요 · 여기서 멈춰 주세요",
+      tone: "good",
+    };
   else if (activeResult && !resultsOpen && !selected && sketch === "loading")
     status = { text: "아이디어를 화면에 그리는 중…", tone: "busy" };
   else if (
@@ -1414,7 +1808,8 @@ export default function SpaceScanner({
     status = { text: "AI가 사진을 보는 중…", tone: "busy" };
   else if (readingScenes.length && lostReading)
     status = { text: "아까 장면에서 벗어났어요 · 돌아오면 점이 떠요", tone: "busy" };
-  else if (readingScenes.length) status = { text: "AI가 보는 중… 잠깐 그대로 들고 있어요", tone: "busy" };
+  else if (readingScenes.length) status = { text: "재료를 읽는 중… 잠깐 그대로 들고 있어요", tone: "busy" };
+  else if (ideasBusy > 0) status = { text: "재료마다 쓸 방법을 짜는 중…", tone: "busy" };
   else if (justFound)
     status = {
       text: justFound.spots.length ? `${justFound.spots.length}개 찾았어요 · 점을 눌러 보세요` : "여기선 찾은 게 없어요",
@@ -1422,7 +1817,14 @@ export default function SpaceScanner({
     };
   else if (errorScene && Date.now() - errorScene.doneAt < 4000)
     status = { text: "못 봤어요 · 다시 톡 해 주세요", tone: "bad" };
-  else if (full) status = { text: "장면을 다 썼어요 · 목록에서 확인하세요", tone: "plain" };
+  else if (full)
+    status = {
+      text: goal.trim() ? "장면을 다 썼어요 · 목록에서 확인하세요" : "다 봤어요 · 아래에서 주제를 골라 보세요",
+      tone: "plain",
+    };
+  else if (autoScan && scenes.length === 0)
+    status = { text: "천천히 둘러보세요 · 쓸 만한 곳이 보이면 알려 드려요", tone: "plain" };
+  else if (autoScan) status = { text: "다른 곳도 천천히 둘러보세요 · 본 곳은 건너뛰어요", tone: "plain" };
   else if (scenes.length === 0) status = { text: "보고 싶은 곳을 비추고 화면을 톡", tone: "plain" };
   else status = { text: "다른 곳도 비추고 톡", tone: "plain" };
 
@@ -1586,7 +1988,7 @@ export default function SpaceScanner({
             {goal.trim() ? "카메라 켜고 둘러보기" : "일단 둘러보기"}
           </button>
           <p className="text-[12px] leading-relaxed text-text-secondary">
-            카메라로 공간을 비추고 톡 치면 쓸 만한 것 위에 점이 떠요. 하고 싶은 일이 없어도 괜찮아요 — 몇 군데 톡 하면 AI가 찾은 것들을 조합해 아이디어를 먼저 제안해요. 화면은 저장하지 않아요.
+            카메라로 천천히 둘러보다 잠깐 멈추면 쓸 만한 것 위에 점이 떠요. 하고 싶은 일이 없어도 괜찮아요 — 몇 군데 보고 나면 AI가 이 공간에서 풀어 볼 만한 것을 먼저 짚어 줘요. 화면은 저장하지 않아요.
           </p>
         </div>
       )}
@@ -1629,16 +2031,84 @@ export default function SpaceScanner({
             </div>
           )}
 
+          {/* 훑어보기가 짚은 구간: 멈춰 달라는 표시 */}
+          {!guideOpen && glanceView && (
+            <div
+              className="pointer-events-none absolute rounded-xl border-2 border-dashed border-white/90"
+              style={{
+                left: glanceView.left,
+                top: glanceView.top,
+                width: glanceView.w,
+                height: glanceView.h,
+                transition: "left 0.12s linear, top 0.12s linear",
+                boxShadow: "0 0 0 1px rgba(0,0,0,0.35)",
+              }}
+            >
+              {glanceView.hint && (
+                <span className="absolute -top-3 left-2 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-black">
+                  {glanceView.hint}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* 적용할 곳: 점선 구간 + 이름표(누르면 고칠 곳으로) */}
+          {!guideOpen &&
+            !selected &&
+            !(sketchShapes && sketchBox?.ok) &&
+            placedTargets.map((tg) => {
+              const on = card?.where?.ref === tg.key;
+              const isTarget = targetScene === tg.sceneId;
+              return (
+                <div
+                  key={tg.key}
+                  className={`pointer-events-none absolute rounded-lg border border-dashed ${
+                    on ? "border-2 border-white" : "border-white/60"
+                  }`}
+                  style={{
+                    left: tg.left,
+                    top: tg.top,
+                    width: tg.w,
+                    height: tg.h,
+                    transition: "left 0.12s linear, top 0.12s linear",
+                  }}
+                >
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setTargetScene((t) => (t === tg.sceneId ? null : tg.sceneId));
+                    }}
+                    className={`pointer-events-auto absolute -top-3 left-1 max-w-[12rem] truncate rounded-full px-2 py-0.5 text-[11px] ${
+                      on || isTarget ? "bg-white font-semibold text-black" : "bg-black/60 text-white"
+                    }`}
+                  >
+                    {isTarget ? "고칠 곳 ✓ · " : "여기에 · "}
+                    {tg.label}
+                  </button>
+                </div>
+              );
+            })}
+
           {/* 찾은 점들 */}
           {!guideOpen &&
             placed
               .filter((p) => !(sketchShapes && sketchBox?.ok && !selected) || keepRef(p.key) || selKey === p.key)
+              // 설치 조건은 그 조건이 필요한 카드를 눌렀을 때만(또는 고르거나 조합할 때)
+              .filter((p) => p.spot.kind !== "cond" || cardNeedRefs.has(p.key) || selKey === p.key || combineMode)
               .map((p) => (
               <SpotDot
                 key={p.key}
                 p={p}
                 selected={selKey === p.key}
                 bare={Boolean(sketchShapes && sketchBox?.ok && p.sceneId === sketchSceneId && sketchRefs.has(p.key))}
+                dim={dimRef(p.key, p.spot.kind)}
+                faint={
+                  p.spot.kind === "item" &&
+                  !combineMode &&
+                  !tray.length &&
+                  !activeResult &&
+                  !cardKeys.has(itemKey(p.spot.name))
+                }
                 lit={litRefs.has(p.key)}
                 num={combineMode || (!activeResult && tray.length) ? trayIndex.get(p.key) : undefined}
                 onSelect={() => onDotTap({ sceneId: p.sceneId, spot: p.spot })}
@@ -1757,6 +2227,39 @@ export default function SpaceScanner({
           {!guideOpen && !selected && !listOpen && !resultsOpen && !needsOpen && (
             <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-4 pb-[calc(env(safe-area-inset-bottom)+0.9rem)] pt-8">
               {/* 접어 둔 결과: 재료가 빛나는 중 */}
+              {!goal.trim() && !topicsHidden && topics && (topics.list.length > 0 || topics.status === "loading") && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="mb-2 rounded-xl bg-white/[0.1] px-3 py-2 ring-1 ring-white/20"
+                >
+                  <div className="mb-1.5 flex items-center gap-2">
+                    <span className="flex-1 text-[12px] text-white/80">
+                      {topics.status === "loading" && !topics.list.length
+                        ? "본 것들로 풀어 볼 만한 걸 짚는 중…"
+                        : "이 공간에서 풀어 볼 만한 것"}
+                    </span>
+                    <button
+                      onClick={() => setTopicsHidden(true)}
+                      aria-label="주제 후보 닫기"
+                      className="rounded-full bg-white/[0.12] px-2 py-0.5 text-[11px] text-white"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                    {topics.list.map((tp) => (
+                      <button
+                        key={tp.goal}
+                        onClick={() => pickTopic(tp)}
+                        className="shrink-0 rounded-lg bg-white/[0.12] px-2.5 py-1.5 text-left"
+                      >
+                        <span className="block text-[12px] font-semibold text-white">{tp.goal}</span>
+                        {tp.clue && <span className="block text-[10px] text-white/60">{tp.clue}</span>}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {results && (
                 <div
                   onClick={(e) => e.stopPropagation()}
@@ -1838,7 +2341,58 @@ export default function SpaceScanner({
                   <span className="shrink-0 text-[12px] font-semibold text-white">→</span>
                 </button>
               )}
-              {(allItems.length > 0 || allConds.length > 0) && (
+              {/* 재료 카드: 읽히는 대로 위로 쌓인다(최신이 앞). 누르면 재료·적용할 곳·필요한 조건이 함께 켜짐 */}
+              {(cards.length > 0 || ideasBusy > 0) && (
+                <div onClick={(e) => e.stopPropagation()} className="flex gap-2 overflow-x-auto pb-1">
+                  {ideasBusy > 0 && (
+                    <div className="flex w-[150px] shrink-0 items-center gap-2 rounded-xl bg-white/[0.08] px-3 py-2 text-[11px] text-white/70">
+                      <span className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                      재료마다 쓸 방법 짜는 중
+                    </div>
+                  )}
+                  {cards.map((c) => {
+                    const on = activeCard === c.key;
+                    const tgScene = c.where?.ref ? Number(c.where.ref.split(":")[0]) : null;
+                    const tgLabel = c.where?.ref
+                      ? scenes.find((s) => s.id === tgScene)?.targets?.find((t) => `${tgScene}:${t.id}` === c.where!.ref)?.label
+                      : null;
+                    return (
+                      <button
+                        key={c.key}
+                        onClick={() => {
+                          setActiveCard(on ? null : c.key);
+                          setSelected(null);
+                        }}
+                        className={`w-[232px] shrink-0 animate-[spotin_0.35s_ease-out] rounded-xl px-3 py-2 text-left ${
+                          on ? "bg-white text-black" : "bg-black/70 text-white ring-1 ring-white/20"
+                        }`}
+                      >
+                        <span className="block truncate text-[13px] font-semibold">{c.name}</span>
+                        {c.principle && (
+                          <span className={`block truncate text-[11px] ${on ? "text-black/60" : "text-white/60"}`}>
+                            {c.principle}
+                          </span>
+                        )}
+                        <span className="mt-0.5 line-clamp-2 block text-[12px] leading-snug">→ {c.idea}</span>
+                        {c.where && (
+                          <span className={`mt-1 block truncate text-[11px] ${on ? "text-black/70" : "text-white/70"}`}>
+                            어디에 ·{" "}
+                            {tgLabel
+                              ? `${tgLabel} (장면 ${(tgScene ?? 0) + 1})`
+                              : `${c.where.text} · 아직 못 찾음, 그쪽을 비춰 보세요`}
+                          </span>
+                        )}
+                        {c.need?.text && (
+                          <span className={`block truncate text-[11px] ${on ? "text-black/70" : "text-white/70"}`}>
+                            필요 · {c.need.text}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {cards.length === 0 && ideasBusy === 0 && (allItems.length > 0 || allConds.length > 0) && (
                 <FoundChips
                   items={allItems}
                   conds={allConds}
@@ -1864,6 +2418,18 @@ export default function SpaceScanner({
                   다시 보기
                 </button>
               )}
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAutoScan((a) => !a);
+                }}
+                aria-pressed={autoScan}
+                className={`rounded-full px-2.5 py-1.5 text-[12px] ${
+                  autoScan ? "bg-white font-semibold text-black" : "bg-white/[0.15] text-white"
+                }`}
+              >
+                자동 {autoScan ? "켜짐" : "꺼짐"}
+              </button>
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -2609,31 +3175,41 @@ export default function SpaceScanner({
               onClick={(e) => e.stopPropagation()}
               className="absolute inset-0 flex items-center justify-center bg-black/80 p-5"
             >
-              <div className="w-full max-w-sm rounded-2xl bg-neutral-900 p-5 ring-1 ring-white/10">
-                <div className="text-[16px] font-semibold">이렇게 찾아요</div>
-                <ol className="mt-4 flex flex-col gap-3 text-[13px] leading-relaxed">
-                  <GuideStep n={1} title="비추고 톡">
-                    보고 싶은 곳을 비추고 화면을 톡 치면 AI가 그 장면을 봐요.
+              <div className="flex max-h-full w-full max-w-sm flex-col rounded-2xl bg-neutral-900 p-5 ring-1 ring-white/10">
+                <div className="flex shrink-0 items-center">
+                  <div className="flex-1 text-[16px] font-semibold">이렇게 찾아요</div>
+                  <button
+                    onClick={closeGuide}
+                    aria-label="사용법 닫기"
+                    className="rounded-full bg-white/[0.1] px-2.5 py-1 text-[13px]"
+                  >
+                    ✕
+                  </button>
+                </div>
+                {/* 화면이 작으면 설명만 스크롤, 시작하기 버튼은 늘 보이게 */}
+                <ol className="mt-4 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 text-[13px] leading-relaxed">
+                  <GuideStep n={1} title="천천히 둘러보기">
+                    비추는 동안 AI가 훑어보다가 쓸 만한 게 보이면 테두리를 띄우고 &ldquo;여기서 멈춰 주세요&rdquo;라고 알려요. 이미 본 곳은 건너뛰어요. 바로 보게 하려면 화면을 톡, 자동이 싫으면 아래 &lsquo;자동&rsquo;을 꺼요.
                   </GuideStep>
-                  <GuideStep n={2} title="3~5초 그대로">
-                    잠깐 그대로 들고 있으면 쓸 만한 것 위에 하얀 점이 떠요. 테두리 점은 빛·전기 같은 공간 조건이에요.
+                  <GuideStep n={2} title="멈추면 재료 카드">
+                    멈추면 재료 위에 하얀 점이 뜨고, 아래에 &ldquo;재료 · 원리 → 아이디어&rdquo; 카드가 올라와요. 카드를 누르면 그 재료, 쓸 자리(점선), 필요한 조건이 화면에 함께 켜져요. 점선 이름표를 누르면 그 자리가 고칠 곳이 돼요.
                   </GuideStep>
                   <GuideStep n={3} title="점 누르기">
                     점을 누르면 재질과 쓰임새를 자세히 알려 줘요.
                   </GuideStep>
-                  <GuideStep n={4} title="다른 곳도 톡">
-                    다른 곳을 비추고 또 톡 치면 점이 쌓여요. 화면을 옮겨 점이 사라져도 아래 칩을 누르면 그 물건을 다시 띄워 줘요. 그 자리에 없으면 &lsquo;사진첩&rsquo;으로 찍어 둔 사진을 골라도 돼요. 고치고 싶은 자리의 장면을 크게 열어 &lsquo;여기를 고칠 곳으로&rsquo;를 누르면, 다른 장면의 물건은 가져다 쓰는 재료가 돼요.
+                  <GuideStep n={4} title="다른 곳도 둘러보기">
+                    다른 곳으로 옮겨 멈추면 점이 쌓여요. 하고 싶은 일이 없으면 몇 군데 본 뒤 &lsquo;이 공간에서 풀어 볼 만한 것&rsquo;이 떠요. 고르면 그 일에 쓸 만한 점만 밝게 남아요. 그 자리에 없는 건 &lsquo;사진첩&rsquo;으로 골라도 돼요.
                   </GuideStep>
                   <GuideStep n={5} title="해결책 · 조합">
                     찾은 것이 {AUTO_SUGGEST_MIN}개쯤 모이면 AI가 &ldquo;A + B로 이런 걸&rdquo; 하는 조합 아이디어를 먼저 띄워요. 하고 싶은 일을 정했으면 &lsquo;해결책 받기&rsquo;로 그 일에 맞춰 짜 줘요. &lsquo;점 조합&rsquo;을 켜고 점을 톡톡 고르면 그 점들로 직접 조합해요. 아이디어를 고르면 재료가 파랗게 빛나고, 그 장면 위에 만드는 모습이 하얀 선으로 그려져요. 화면을 옮겨도 왼쪽 위 장면에서 다시 볼 수 있어요.
                   </GuideStep>
                 </ol>
-                <p className="mt-4 text-[12px] text-text-secondary">
+                <p className="mt-3 shrink-0 text-[12px] text-text-secondary">
                   장면은 최대 {MAX_SCENES}번까지 볼 수 있어요. 화면은 저장하지 않아요.
                 </p>
                 <button
                   onClick={closeGuide}
-                  className="mt-4 h-11 w-full rounded-xl bg-accent-blue text-[14px] font-semibold text-black"
+                  className="mt-3 h-11 w-full shrink-0 rounded-xl bg-accent-blue text-[14px] font-semibold text-black"
                 >
                   시작하기
                 </button>
