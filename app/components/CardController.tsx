@@ -1,7 +1,8 @@
 "use client";
 
-import { Fragment, useState } from "react";
-import { principleKey, useIdea } from "../state/IdeaContext";
+import { Fragment, useEffect, useState } from "react";
+import { principleKey, useIdea, type WorkbenchPiece } from "../state/IdeaContext";
+import { useBenchUi } from "../state/BoardNav";
 import { directionsForAxis, kBuiltinDirections } from "@/lib/directions";
 import { AUTO_LENS, kBuiltinLenses, type SelectedLens } from "@/lib/lenses";
 import { kBigCategories, type BigCategory } from "@/lib/constants";
@@ -20,6 +21,29 @@ function has<T extends object>(o: T, k: string): boolean {
 }
 
 type BlockKey = "direction" | "lens" | "result";
+type SelKey = BlockKey | "topic" | "target";
+
+// 대상 블록: 주제 문장에서 읽은 "이 문제를 겪는 사람"(묻지 않고 추론). 주제마다 한 번.
+const TARGET_KEY = "p-row-target-v1";
+const targetInflight = new Map<string, Promise<string>>();
+function cachedTarget(topic: string): string | null {
+  try {
+    const m = JSON.parse(localStorage.getItem(TARGET_KEY) ?? "{}") as Record<string, string>;
+    return typeof m[topic] === "string" ? m[topic] : null;
+  } catch {
+    return null;
+  }
+}
+function storeTarget(topic: string, target: string) {
+  try {
+    const m = JSON.parse(localStorage.getItem(TARGET_KEY) ?? "{}") as Record<string, string>;
+    m[topic] = target;
+    localStorage.setItem(TARGET_KEY, JSON.stringify(m));
+  } catch {}
+}
+
+// P7: 다른 카드로 넘어가면 레시피에서 바뀐 블록만 잠깐 반짝인다.
+let lastRecipe: { pk: string; v: Record<string, string> } | null = null;
 
 // 블록 주인: 없으면 자동(점선, AI만 바꿈) · mine = 사용자가 고름(실선, AI가 안 바꿈)
 // · ai = AI가 바꿈(AI 몫 그대로). 분해 실행이 facet 설정을 매번 써넣기 때문에
@@ -93,7 +117,12 @@ export default function CardController({
     decomposition,
     apiHeaders,
   } = useIdea();
-  const [sel, setSel] = useState<BlockKey | null>(null);
+  const { openDrawer } = useBenchUi();
+  const [sel, setSel] = useState<SelKey | null>(null);
+  const [flash, setFlash] = useState<Set<string>>(new Set());
+  const [benchNote, setBenchNote] = useState<string | null>(null);
+  const topicText = decomposition?.topicText ?? "";
+  const [target, setTarget] = useState<string | null>(() => (topicText ? cachedTarget(topicText) : null));
   const [memoDone, setMemoDone] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNote, setAiNote] = useState<string | null>(null);
@@ -139,6 +168,56 @@ export default function CardController({
   const dirLabel = allDirections.find((d) => d.id === direction)?.label ?? direction;
   const lensName = lens ? lens.discipline : "없음";
   const resultName = resultType ?? "인사이트";
+
+  // 대상 추론(주제당 한 번, 캐시)
+  useEffect(() => {
+    if (!topicText || target !== null) return;
+    const cached = cachedTarget(topicText);
+    if (cached !== null) {
+      setTarget(cached);
+      return;
+    }
+    let alive = true;
+    const job =
+      targetInflight.get(topicText) ??
+      (async () => {
+        const res = await fetch(apiPath("/api/invent"), {
+          method: "POST",
+          headers: apiHeaders(),
+          body: JSON.stringify({ action: "infer", problem: topicText }),
+        });
+        const j = (await res.json()) as { inference?: { target?: string } };
+        const t = (j.inference?.target ?? "").trim();
+        storeTarget(topicText, t);
+        return t;
+      })();
+    targetInflight.set(topicText, job);
+    job
+      .then((t) => alive && setTarget(t))
+      .catch(() => alive && setTarget(""))
+      .finally(() => targetInflight.delete(topicText));
+    return () => {
+      alive = false;
+    };
+  }, [topicText, target, apiHeaders]);
+
+  // P7 반짝임: 카드가 바뀌었을 때만 이전 카드 레시피와 비교
+  useEffect(() => {
+    const v = { lens: lensName, direction: dirLabel, result: resultName };
+    if (lastRecipe && lastRecipe.pk !== pk) {
+      const changed = new Set(Object.keys(v).filter((k) => lastRecipe!.v[k] !== v[k as keyof typeof v]));
+      changed.add("topic");
+      setFlash(changed);
+      const t = setTimeout(() => setFlash(new Set()), 1600);
+      lastRecipe = { pk, v };
+      return () => clearTimeout(t);
+    }
+    lastRecipe = { pk, v };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pk]);
+  useEffect(() => {
+    if (lastRecipe?.pk === pk) lastRecipe = { pk, v: { lens: lensName, direction: dirLabel, result: resultName } };
+  }, [pk, lensName, dirLabel, resultName]);
 
   const gens = isAxis ? axisFacetGens[axis] ?? [] : subFacetDerived[pk] ?? [];
   const round = gens.length;
@@ -210,7 +289,7 @@ export default function CardController({
         body: JSON.stringify({
           action: "next",
           problem: decomposition?.topicText ?? title,
-          card: { title, text },
+          card: { title: target ? `${title} (대상: ${target})` : title, text },
           blocksP: {
             direction: { label: dirLabel, auto: ownerOf("direction") !== "mine" },
             lens: { label: lensName, auto: ownerOf("lens") !== "mine" },
@@ -263,6 +342,42 @@ export default function CardController({
     }
   };
 
+  // P8·P9: 고른 블록과 그 앞 블록을 작업대에 올리고 서랍을 연다 → 붙이면 그것하고만 묶인 새 묶음.
+  const bundleFrom = (k: "topic" | "target" | "lens") => {
+    const pieces: WorkbenchPiece[] = [
+      { id: pieceId, kind: "facet", label: pieceLabel, name: title, text, anchor: { axis, name, text } },
+    ];
+    if ((k === "target" || k === "lens") && target)
+      pieces.push({ id: `chip::대상::${target}`, kind: "chip", label: "대상", name: target, text: `${target}의 입장에서` });
+    if (k === "lens" && lens)
+      pieces.push({ id: `chip::렌즈::${lens.discipline}`, kind: "chip", label: "렌즈", name: lens.discipline, text: `${lens.discipline}의 눈으로` });
+    let room = 5 - workbench.length;
+    const added: string[] = [];
+    for (const p of pieces) {
+      if (workbench.some((w) => w.id === p.id)) continue;
+      if (room <= 0) break;
+      toggleWorkbenchPiece(p);
+      added.push(p.name);
+      room--;
+    }
+    setSel(null);
+    setBenchNote(
+      `${pieces.map((p) => p.name).join(" + ")}를 작업대에 올렸어요 · 서랍에서 이어 붙일 조각을 고르면 이것하고만 묶여요${
+        room <= 0 && added.length < pieces.length ? " (작업대는 5개까지)" : ""
+      }`,
+    );
+    openDrawer();
+  };
+  const bundleChip = (k: "topic" | "target" | "lens") => (
+    <button
+      type="button"
+      onClick={() => bundleFrom(k)}
+      className="h-9 shrink-0 whitespace-nowrap rounded-full border border-sky-400/60 bg-sky-400/15 px-3 text-[13px] font-bold text-sky-50 md:h-7 md:text-[12px]"
+    >
+      + 여기서 이어 붙이기
+    </button>
+  );
+
   const chip = (on: boolean) =>
     `h-9 shrink-0 whitespace-nowrap rounded-full border px-3 text-[13px] transition-colors md:h-7 md:text-[12px] ${
       on
@@ -284,10 +399,44 @@ export default function CardController({
           {round > 0 && <span className="shrink-0">{round}판</span>}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="inline-flex min-h-[44px] max-w-full flex-col items-start rounded-xl border border-white/15 bg-[#222222] px-3 py-1.5 md:min-h-0">
-            <span className="text-[10.5px] text-[#8f8f8f]">주제</span>
+          <button
+            type="button"
+            aria-expanded={sel === "topic"}
+            onClick={() => setSel(sel === "topic" ? null : "topic")}
+            className={`inline-flex min-h-[44px] max-w-full flex-col items-start rounded-xl border px-3 py-1.5 text-left md:min-h-0 ${
+              sel === "topic" ? "border-white bg-[#222222] ring-2 ring-white" : "border-white/15 bg-[#222222]"
+            } ${flash.has("topic") ? "ring-2 ring-white/70" : ""}`}
+          >
+            <span className="text-[10.5px] text-[#8f8f8f]">주제{flash.has("topic") ? " · 바뀜" : ""}</span>
             <span className="text-[13px] text-[#e8e8e8] md:text-[11.5px]">{title}</span>
-          </div>
+          </button>
+          {target !== "" && (
+            <>
+              <span aria-hidden className="text-[15px] text-[#6b6b6b]">
+                +
+              </span>
+              <button
+                type="button"
+                disabled={target === null}
+                aria-expanded={sel === "target"}
+                onClick={() => setSel(sel === "target" ? null : "target")}
+                className={`inline-flex min-h-[44px] max-w-full flex-col items-start rounded-xl border px-3 py-1.5 text-left md:min-h-0 ${
+                  target === null
+                    ? "border-dashed border-white/30"
+                    : sel === "target"
+                      ? "border-sky-400 bg-sky-400/10 ring-2 ring-sky-400"
+                      : "border-sky-400/40 bg-sky-400/10"
+                }`}
+              >
+                <span className={`text-[10.5px] ${target === null ? "text-[#8f8f8f]" : "text-sky-300"}`}>
+                  대상{target === null ? " · 읽는 중" : ""}
+                </span>
+                <span className={`text-[13px] md:text-[11.5px] ${target === null ? "text-[#8f8f8f]" : "text-sky-50"}`}>
+                  {target ?? "…"}
+                </span>
+              </button>
+            </>
+          )}
           {blocks.map((b) => {
             const owner = ownerOf(b.key);
             const on = sel === b.key;
@@ -313,12 +462,13 @@ export default function CardController({
                   aria-expanded={on}
                   onClick={() => setSel(on ? null : b.key)}
                   className={`inline-flex min-h-[44px] max-w-full flex-col items-start rounded-xl border px-3 py-1.5 text-left md:min-h-0 ${tone} ${
-                    on ? (isLens ? "ring-2 ring-indigo-400" : "ring-2 ring-white") : ""
+                    on ? (isLens ? "ring-2 ring-indigo-400" : "ring-2 ring-white") : flash.has(b.key) ? "ring-2 ring-indigo-300/80" : ""
                   }`}
                 >
                   <span className={`text-[10.5px] ${owner ? (isLens ? "text-indigo-300" : "text-[#a0a0a0]") : "text-[#8f8f8f]"}`}>
                     {b.label}
                     {how}
+                    {flash.has(b.key) ? " · 바뀜" : ""}
                   </span>
                   <span
                     className={`text-[13px] md:text-[11.5px] ${
@@ -332,7 +482,14 @@ export default function CardController({
             );
           })}
         </div>
-        {sel ? (
+        {sel === "topic" || sel === "target" ? (
+          <div className="flex flex-col gap-1.5 border-t border-white/[0.08] pt-2.5">
+            <div className="text-[12px] text-[#8f8f8f] md:text-[11px]">
+              ‘{sel === "topic" ? title : target}’ 블록 · 고른 블록과 그 앞 블록만 새 묶음에 들어가요
+            </div>
+            <div className="flex flex-wrap gap-1.5">{bundleChip(sel)}</div>
+          </div>
+        ) : sel ? (
           <div className="flex flex-col gap-1.5 border-t border-white/[0.08] pt-2.5">
             <div className="text-[12px] text-[#8f8f8f] md:text-[11px]">
               {sel === "direction" ? "사고방향" : sel === "lens" ? "렌즈" : "실행결과"}
@@ -353,6 +510,7 @@ export default function CardController({
                     {d.label}
                   </button>
                 ))}
+              {sel === "lens" && lens && bundleChip("lens")}
               {sel === "lens" &&
                 lenses.map((l) => (
                   <button
@@ -388,6 +546,7 @@ export default function CardController({
             블록을 누르면 그 칩 줄 · 점선은 자동(AI만 바꿈) · 실선은 내가 고른 것(AI가 안 바꿈)
           </div>
         )}
+        {benchNote && <div className="text-[12px] leading-[18px] text-sky-100 md:text-[11px]">{benchNote}</div>}
         {aiNote && <div className="text-[12px] leading-[18px] text-[#e8e8e8] md:text-[11px]">{aiNote}</div>}
       </div>
       <div className="flex gap-1.5">
@@ -412,14 +571,6 @@ export default function CardController({
         )}
         <button
           type="button"
-          onClick={runProof}
-          disabled={proving}
-          className="h-[42px] shrink-0 rounded-xl border border-white/20 px-3.5 text-[13.5px] text-text-primary disabled:opacity-50 md:h-9 md:text-[12px]"
-        >
-          {proving ? "증명 중…" : "증명"}
-        </button>
-        <button
-          type="button"
           disabled={benchFull}
           title={benchFull ? "작업대는 5개까지예요" : undefined}
           onClick={() =>
@@ -441,16 +592,26 @@ export default function CardController({
           {onBench ? "작업대 ✓" : "작업대에"}
         </button>
       </div>
-      <button
-        type="button"
-        onClick={() => {
-          addMemo(`${title} — ${text}`);
-          setMemoDone(true);
-        }}
-        className="self-start px-1 text-[12px] text-text-muted hover:text-text-primary md:text-[11px]"
-      >
-        {memoDone ? "메모에 남겼어요" : "이 카드 메모로 남기기"}
-      </button>
+      <div className="flex gap-3 px-1">
+        <button
+          type="button"
+          onClick={runProof}
+          disabled={proving}
+          className="text-[12px] text-text-muted hover:text-text-primary disabled:opacity-50 md:text-[11px]"
+        >
+          {proving ? "증명 중…" : "증명하기"}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            addMemo(`${title} — ${text}`);
+            setMemoDone(true);
+          }}
+          className="text-[12px] text-text-muted hover:text-text-primary md:text-[11px]"
+        >
+          {memoDone ? "메모에 남겼어요" : "이 카드 메모로 남기기"}
+        </button>
+      </div>
     </div>
   );
 }
