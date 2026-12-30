@@ -39,6 +39,7 @@ import PendingTopicCard from "./PendingTopicCard";
 import WrightVerifyCard from "./WrightVerifyCard";
 import ChipifyCard from "./ChipifyCard";
 import CardController, { ro } from "./CardController";
+import { Diff, genChangeNote } from "./BlockDiff";
 import MemoFolderList from "./MemoFolderList";
 
 // Shared controller container — layout only. The visible panel background
@@ -1629,7 +1630,12 @@ function AxisRow({
           ref={generationsRef}
           className="flex shrink-0 snap-center flex-col gap-4 md:pl-4"
         >
-          {generations.map((g) => {
+          {generations.map((g, gi) => {
+            const prevGen = gi > 0 ? generations[gi - 1] : undefined;
+            const dirLabelOf = (id: string) =>
+              kBuiltinDirections.find((d) => d.id === id)?.label ??
+              customDirections.find((d) => d.id === id)?.label ??
+              id;
             const dirLabel =
               kBuiltinDirections.find((d) => d.id === g.directionId)?.label ??
               customDirections.find((d) => d.id === g.directionId)?.label ??
@@ -1641,7 +1647,7 @@ function AxisRow({
               <div key={g.key} className="flex flex-col gap-1">
                 <div className="flex items-center gap-1 md:pl-8">
                   <span className="text-[12px] text-text-muted md:text-[11px]">
-                    {genCaption(dirLabel, g.lens, g.resultType)}
+                    {genChangeNote(gi + 1, prevGen, g, dirLabelOf, genCaption(dirLabel, g.lens, g.resultType))}
                   </span>
                   {onRemoveGeneration && (
                     <button
@@ -1654,7 +1660,11 @@ function AxisRow({
                     </button>
                   )}
                 </div>
-                <SubFacets axis={axis} entries={genEntries} />
+                <SubFacets
+                  axis={axis}
+                  entries={genEntries}
+                  prevEntries={prevGen ? Object.entries(prevGen.subFacets) : undefined}
+                />
               </div>
             );
           })}
@@ -1688,11 +1698,13 @@ function AxisRow({
 type SubFacetsProps = {
   axis: string;
   entries: [string, string][];
+  prevEntries?: [string, string][];
 };
 
 function SubFacets({
   axis,
   entries,
+  prevEntries,
 }: SubFacetsProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
@@ -1793,7 +1805,8 @@ function SubFacets({
       </svg>
 
       <ul className="flex flex-col gap-1">
-        {entries.map(([name, text]) => {
+        {entries.map(([name, text], idx) => {
+          const pv = prevEntries?.[idx];
           return (
             <li
               key={name}
@@ -1808,6 +1821,7 @@ function SubFacets({
                 pathName={name}
                 facetName={name}
                 facetText={text}
+                prev={pv ? { name: pv[0], text: pv[1] } : undefined}
               />
             </li>
           );
@@ -2116,11 +2130,14 @@ export function FacetNode({
   pathName,
   facetName,
   facetText,
+  prev,
 }: {
   rootAxis: string;
   pathName: string;
   facetName: string;
   facetText: string;
+  // P줄: 이전 판 같은 자리 카드 — 바뀐 말만 남색, 아래 "전 · …"
+  prev?: { name: string; text: string };
 }) {
   const {
     customDirections,
@@ -2308,7 +2325,7 @@ export function FacetNode({
                   isBlocker ? "text-amber-100" : "text-text-primary"
                 }`}
               >
-                {facetName}
+                <Diff text={facetName} prev={prev?.name} />
               </div>
               <BenchBadge id={`facet::${rootAxis}::${pathName}`} />
             </div>
@@ -2317,8 +2334,11 @@ export function FacetNode({
                 isSel ? "text-[#c8c8c8]" : isBlocker ? "text-amber-100/80" : "text-text-secondary"
               }`}
             >
-              {facetText}
+              <Diff text={facetText} prev={prev?.text} />
             </div>
+            {prev && (prev.name !== facetName || prev.text !== facetText) && (
+              <div className="mt-1 truncate text-[12px] text-text-muted md:text-[10.5px]">전 · {prev.name}</div>
+            )}
           </button>
           {isSel && (
             <div className="border-t border-white/10 px-3 pb-3 pt-3">
@@ -2343,7 +2363,13 @@ export function FacetNode({
           ref={derivedRef}
           className="flex shrink-0 snap-center flex-col gap-3 md:ml-4"
         >
-          {derived.map((d) => {
+          {derived.map((d, di) => {
+            const prevGen = di > 0 ? derived[di - 1] : undefined;
+            const prevEntries = prevGen ? Object.entries(prevGen.subFacets) : [];
+            const dirLabelOf = (id: string) =>
+              kBuiltinDirections.find((x) => x.id === id)?.label ??
+              customDirections.find((x) => x.id === id)?.label ??
+              id;
             const directionLabel =
               kBuiltinDirections.find((x) => x.id === d.directionId)?.label ??
               customDirections.find((x) => x.id === d.directionId)?.label ??
@@ -2354,7 +2380,7 @@ export function FacetNode({
             return (
               <div key={d.key} className="flex flex-col gap-1">
                 <span className="text-[12px] text-text-muted md:text-[11px]">
-                  {genCaption(directionLabel, d.lens, d.resultType)}
+                  {genChangeNote(di + 1, prevGen, d, dirLabelOf, genCaption(directionLabel, d.lens, d.resultType))}
                 </span>
                 {st === "loading" && (
                   <div className="text-[12px] text-text-muted">쪼개는 중…</div>
@@ -2363,13 +2389,14 @@ export function FacetNode({
                   <div className="text-[12px] text-red-400">쪼개기 실패</div>
                 )}
                 <div className="flex flex-col gap-1">
-                  {Object.entries(d.subFacets).map(([subName, subText]) => (
+                  {Object.entries(d.subFacets).map(([subName, subText], si) => (
                     <FacetNode
                       key={`${d.key}::${subName}`}
                       rootAxis={rootAxis}
                       pathName={`${pathName}>${subName}`}
                       facetName={subName}
                       facetText={subText}
+                      prev={prevEntries[si] ? { name: prevEntries[si][0], text: prevEntries[si][1] } : undefined}
                     />
                   ))}
                 </div>

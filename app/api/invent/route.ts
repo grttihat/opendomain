@@ -125,6 +125,11 @@ type Body = {
   changed?: { block?: string; from?: string; to?: string } | null;
   text?: string;
   block?: Partial<Block>;
+  // action "next" (홈 트리 카드 레시피)
+  card?: { title?: string; text?: string };
+  blocksP?: Record<string, { label?: string; auto?: boolean }>;
+  options?: Record<string, unknown>;
+  lastResults?: unknown;
 };
 
 function parseJson(content: string): Record<string, unknown> {
@@ -219,6 +224,57 @@ export async function POST(req: Request) {
         keepWord: inProblem(o.keepWord),
       };
       return NextResponse.json({ inference });
+    }
+
+    if (body.action === "next") {
+      // 홈 facet 트리의 카드 레시피에서 "AI가 다음 판": 점선(자동) 블록 하나만 골라 바꾼다.
+      const b = body.card ?? {};
+      const bp = body.blocksP ?? {};
+      const opts = body.options ?? {};
+      const autoKeys = (["direction", "lens", "result"] as const).filter((k) => bp[k]?.auto);
+      if (!autoKeys.length) return NextResponse.json({ block: null, value: "", reason: "점선 블록이 없어요. 내가 고른 블록은 AI가 바꾸지 않아요." });
+      const lastResults = (Array.isArray(body.lastResults) ? body.lastResults : [])
+        .slice(0, 6)
+        .map((r) => (Array.isArray(r) ? `- ${str(r[0], 60)} — ${str(r[1], 200)}` : ""))
+        .filter(Boolean)
+        .join("\n");
+      const label: Record<string, string> = { direction: "사고방향", lens: "렌즈", result: "실행결과" };
+      const o = parseJson(
+        await run(
+          choice,
+          `${COMMON}
+
+사용자가 사고확장 트리의 카드 하나를 블록(사고방향 + 렌즈 + 실행결과)으로 쪼개 보고 있다. AI가 다음 판을 넘긴다.
+1. 지금 결과를 반박해 가장 큰 약점 하나를 찾는다(뻔하다, 서로 비슷하다, 카드 주제에서 벗어났다, 실행할 수 없다, 깊이가 없다 등).
+2. 그 약점을 가장 잘 고치는 블록 하나만 바꾼다. 바꿀 수 있는 블록: ${autoKeys.map((k) => label[k]).join(", ")} (사용자가 고른 블록은 절대 바꾸지 않는다).
+   - 결과가 그럴듯하기만 하고 약점을 안 봤으면 사고방향을 "반박/모순"으로.
+   - 결과가 뻔하거나 서로 비슷하면 다른 결의 렌즈나 "유사 메커니즘"·"역사 평행"으로.
+   - 생각은 충분히 깊어졌는데 손에 잡히지 않으면 실행결과를 구체적인 것으로.
+3. 고르는 값은 아래 목록에 있는 것 그대로. 지금 값과 달라야 한다.
+JSON으로만: {"weakness":"가장 큰 약점 한 줄","block":"direction|lens|result","value":"목록의 값","reason":"바꾼 이유 한 줄(생활 언어, 40자 안팎)"}`,
+          [
+            `## 주제\n${problem}`,
+            `## 카드\n${str(b.title, 60)} — ${str(b.text, 300)}`,
+            `## 지금 블록\n- 사고방향: ${str(bp.direction?.label, 30)}${bp.direction?.auto ? " (자동)" : " (사용자가 고름)"}\n- 렌즈: ${str(bp.lens?.label, 30)}${bp.lens?.auto ? " (자동)" : " (사용자가 고름)"}\n- 실행결과: ${str(bp.result?.label, 30)}${bp.result?.auto ? " (자동)" : " (사용자가 고름)"}`,
+            `## 고를 수 있는 값\n- 사고방향: ${strList(opts.directions, 20, 30).join(", ")}\n- 렌즈: ${strList(opts.lenses, 40, 30).join(", ")}\n- 실행결과: ${strList(opts.results, 20, 30).join(", ")}`,
+            lastResults ? `## 지금 결과(반박할 대상)\n${lastResults}` : "## 지금 결과\n(아직 없음)",
+          ].join("\n\n"),
+          "low",
+        ),
+      );
+      const block = str(o.block, 12);
+      const value = str(o.value, 30);
+      const listOf: Record<string, string[]> = {
+        direction: strList(opts.directions, 20, 30),
+        lens: strList(opts.lenses, 40, 30),
+        result: strList(opts.results, 20, 30),
+      };
+      const ok = (autoKeys as readonly string[]).includes(block) && listOf[block]?.includes(value) && value !== str(bp[block]?.label, 30);
+      return NextResponse.json(
+        ok
+          ? { block, value, reason: str(o.reason, 120), weakness: str(o.weakness, 140) }
+          : { block: null, value: "", reason: "바꿀 만한 블록을 찾지 못했어요. 블록을 직접 골라 보세요.", weakness: str(o.weakness, 140) },
+      );
     }
 
     if (body.action === "chip") {
