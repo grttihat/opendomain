@@ -18,6 +18,7 @@ import AuthMenu from "./components/AuthMenu";
 import DesktopMenuButton from "./components/DesktopMenuButton";
 import SessionHistoryDrawer from "./components/SessionHistoryDrawer";
 import SpaceScanner from "./components/SpaceScanner";
+import InventBench from "./components/InventBench";
 import { IdeaProvider, useIdea } from "./state/IdeaContext";
 
 function PageInner() {
@@ -54,6 +55,7 @@ function PageInner() {
   const showChipPanel = chipPanelOpen;
   const [businessInfoOpen, setBusinessInfoOpen] = useState(false);
   const [spaceScanOpen, setSpaceScanOpen] = useState(false);
+  const [inventOpen, setInventOpen] = useState(false);
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
   // Topic home mode — null by default so the BottomBar stays hidden until
   // the user explicitly picks 분해 / 확장 / 증명 from the TopBar.
@@ -172,6 +174,7 @@ function PageInner() {
       <DesktopMenuButton
         onOpenBusinessInfo={() => setBusinessInfoOpen(true)}
         onOpenSpaceScan={() => setSpaceScanOpen(true)}
+        onOpenInvent={() => setInventOpen(true)}
       />
       {/* Mobile hamburger — top-left, opens the session history drawer.
           No bg, just the icon. Hidden on the memo tab (a back button
@@ -380,11 +383,13 @@ function PageInner() {
         onClose={() => setHistoryDrawerOpen(false)}
         onOpenBusinessInfo={() => setBusinessInfoOpen(true)}
         onOpenSpaceScan={() => setSpaceScanOpen(true)}
+        onOpenInvent={() => setInventOpen(true)}
       />
       <SpaceScanner
         open={spaceScanOpen}
         onClose={() => setSpaceScanOpen(false)}
       />
+      <InventBench open={inventOpen} onClose={() => setInventOpen(false)} />
       <LoginModal
         open={loginModalOpen}
         onClose={() => setLoginModalOpen(false)}
