@@ -7,6 +7,7 @@ type Props = {
   onOpenBusinessInfo: () => void;
   onOpenSpaceScan: () => void;
   onOpenInvent?: () => void;
+  onOpenInstitution?: () => void;
 };
 
 // Desktop top-right menu button. Consolidates 사업자 정보 + 설정 into a
@@ -17,6 +18,7 @@ export default function DesktopMenuButton({
   onOpenBusinessInfo,
   onOpenSpaceScan,
   onOpenInvent,
+  onOpenInstitution,
 }: Props) {
   const { setSettingsOpen, userGeminiKey, useUserKey } = useIdea();
 
@@ -64,6 +66,20 @@ export default function DesktopMenuButton({
 
       {open && (
         <div className="absolute right-0 top-[calc(100%+0.35rem)] w-56 rounded-md bg-neutral-900 p-2 shadow-2xl ring-1 ring-white/10">
+          {onOpenInstitution && (
+          <button
+            onClick={() => {
+              setOpen(false);
+              onOpenInstitution();
+            }}
+            className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-[12px] text-text-secondary hover:bg-white/[0.06] hover:text-text-primary"
+          >
+            <svg viewBox="0 0 24 24" fill="none" className="h-4 w-4" aria-hidden>
+              <path d="M4 20h16M6 10v7M10 10v7M14 10v7M18 10v7M12 4l8 4H4l8-4z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span>제도 다시 짜기</span>
+          </button>
+          )}
           {onOpenInvent && (
           <button
             onClick={() => {
