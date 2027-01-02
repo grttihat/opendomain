@@ -29,7 +29,8 @@ export type InstitutionResponse = { split?: InstitutionSplit; error?: string };
 
 // facet 카드 한 장. parent가 null이면 갈래 주제를 바로 쪼갠 첫 열.
 // childKey: 이 카드를 쪼갤 때 쓴 설정(사고방향·렌즈·실행결과·켜진 낱말). 설정이 바뀌면 다시 쪼갠다.
-export type ThinkNode = { id: string; title: string; text: string; parent: string | null; children?: string[]; childKey?: string };
+// words: 이 카드를 고르면 작업대에 "축" 낱말 블록으로 올라가는 새 낱말(켜고 끈 상태 저장)
+export type ThinkNode = { id: string; title: string; text: string; parent: string | null; children?: string[]; childKey?: string; words?: WordBlock[] };
 
 // 조합 블록: 다른 분야 칩에서 가져다 쓴 특성(trait가 null이면 통째로)
 // off: 작업대에서 눌러 끈 상태(쪼개기에 안 씀)

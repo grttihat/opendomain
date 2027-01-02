@@ -13,7 +13,8 @@ import type { VerifyReport } from "@/lib/verify";
 // 위: 블록 작업대(갈래 탭 · 주제 블록 · 조합 블록 · 사고방향 블록 · [+ 조합])
 // 아래: facet 트리(한 열이 화면 너비를 채우는 문장 카드)
 // facet 열은 좌우 스와이프로 앞·뒤 열 이동, 오른쪽 위 점으로 위치 표시
-// 카드: [쪼개기] = 같은 갈래 안 깊이 · [작업대에 · 새 갈래] = 그 카드를 주제로 새 갈래 · 증명하기
+// 쪼개기는 작업대의 버튼 하나: 카드를 골랐으면 그 카드를 한 단계 더(그 카드의 새 낱말이 "축" 블록으로 올라감), 안 골랐으면 지금 열을 다시.
+// 카드: [작업대에 · 새 갈래] = 그 카드를 주제로 새 갈래 · 증명하기
 // 조합 칩은 아래서 올라오는 시트에서 고르고, 고르면 바로 그 갈래의 결과가 조합으로 다시 펼쳐진다.
 // 검증은 증명 표를 보여 주고, 막힘이 있으면 그 막힘을 주제로 새 갈래를 만들어 다시 사고로 돌아간다.
 
@@ -53,10 +54,25 @@ export function toWords(text: string): string[] {
   }
   return out.slice(0, 6);
 }
-// 쪼개기에 쓰는 설정 묶음. 카드를 쪼갠 뒤 이 값이 바뀌었으면 [쪼개기]가 새로 쪼갠다.
-const settingsKey = (b: Branch) =>
-  [b.direction, b.lens?.discipline ?? "-", b.resultType ?? "-", (b.words ?? []).filter((w) => w.on).map((w) => w.text).join(",")].join("|");
 const wordsOf = (b: Branch): WordBlock[] => b.words ?? toWords(b.subject.title).map((text) => ({ text, on: true }));
+// 카드(축)의 새 낱말 — 주제 낱말과 겹치는 건 빼고 4개까지. 켜고 끈 상태는 카드에 저장된다.
+const axisWordsOf = (b: Branch, n: ThinkNode | null | undefined): WordBlock[] => {
+  if (!n) return [];
+  if (n.words) return n.words;
+  const have = new Set(wordsOf(b).map((w) => w.text));
+  return toWords(`${n.title} ${n.text}`)
+    .filter((w) => !have.has(w))
+    .slice(0, 4)
+    .map((text) => ({ text, on: true }));
+};
+// 쪼개기에 쓰는 설정 묶음(설정·켜진 낱말). 카드를 쪼갠 뒤 이 값이 바뀌었으면 다시 쪼갠다.
+const settingsKey = (b: Branch, n?: ThinkNode | null) =>
+  [
+    b.direction,
+    b.lens?.discipline ?? "-",
+    b.resultType ?? "-",
+    [...wordsOf(b), ...axisWordsOf(b, n)].filter((w) => w.on).map((w) => w.text).join(","),
+  ].join("|");
 
 export type ThinkState = { branches: Branch[]; active: string | null; verify: VerifyState | null };
 
@@ -147,7 +163,7 @@ export default function FirstPrinciplesThink({
           resultType: b.resultType ?? null,
           userContext: undefined as string | undefined,
         };
-        const words = wordsOf(b);
+        const words = [...wordsOf(b), ...axisWordsOf(b, parentId ? b.nodes[parentId] : null)];
         const onWords = words.filter((w) => w.on).map((w) => w.text);
         const offWords = words.filter((w) => !w.on).map((w) => w.text);
         const ctx = [
@@ -191,7 +207,7 @@ export default function FirstPrinciplesThink({
             nodes[id] = { id, title: it.title, text: it.text, parent: parentId };
             return id;
           });
-          if (parentId && nodes[parentId]) nodes[parentId] = { ...nodes[parentId], children: ids, childKey: settingsKey(b) };
+          if (parentId && nodes[parentId]) nodes[parentId] = { ...nodes[parentId], children: ids, childKey: settingsKey(b, b.nodes[parentId]) };
           return { ...cur, nodes, rootIds: parentId ? cur.rootIds : ids, focus: parentId, selected: null, trail: [] };
         });
       } catch (e) {
@@ -326,6 +342,19 @@ export default function FirstPrinciplesThink({
     if (!n) break;
     path.unshift(n);
   }
+  // 작업대에 "축" 낱말이 올라가는 카드: 고른 카드, 없으면 지금 열의 부모 카드
+  const target: ThinkNode | null = (branch.selected ? branch.nodes[branch.selected] : null) ?? (branch.focus ? branch.nodes[branch.focus] : null) ?? null;
+  // 작업대의 [쪼개기] 하나로: 카드를 골랐으면 그 카드를 한 단계 더, 안 골랐으면 지금 열을 작업대 상태로 다시.
+  const runSplit = () => {
+    const sid = branch.selected;
+    const n = sid ? branch.nodes[sid] : null;
+    if (sid && n) {
+      if (n.children?.length && n.childKey === settingsKey(branch, n)) updateBranch(branch.id, (b) => ({ ...b, focus: sid, selected: null, trail: [] }));
+      else void loadColumn(branch, sid);
+      return;
+    }
+    void loadColumn(branch, branch.focus);
+  };
   const colIndex = path.length;
   const colCount = path.length + 1 + forward;
 
@@ -375,6 +404,27 @@ export default function FirstPrinciplesThink({
               </button>
             </Fragment>
           ))}
+          {target &&
+            axisWordsOf(branch, target).map((w, i) => (
+              <Fragment key={`a${target.id}${i}`}>
+                <Plus faded={!w.on} />
+                <button
+                  onClick={() =>
+                    updateBranch(branch.id, (b) => {
+                      const n = b.nodes[target.id];
+                      if (!n) return b;
+                      const ws = axisWordsOf(b, n).map((x, j) => (j === i ? { ...x, on: !x.on } : x));
+                      return { ...b, nodes: { ...b.nodes, [n.id]: { ...n, words: ws } } };
+                    })
+                  }
+                  aria-pressed={w.on}
+                  className={`inline-flex flex-col rounded-[10px] border border-white/40 bg-[#1f1f1f] px-2.5 py-1 text-left ${w.on ? "" : "opacity-35"}`}
+                >
+                  <span className="text-[10px] text-[#a0a0a0]">{w.on ? "축" : "축 · 꺼짐"}</span>
+                  <span className="text-[14px] font-bold leading-5">{w.text}</span>
+                </button>
+              </Fragment>
+            ))}
           {branch.combos.map((c, i) => (
             <Fragment key={`c${i}`}>
               <Plus faded={!!c.off} />
@@ -429,6 +479,13 @@ export default function FirstPrinciplesThink({
               </button>
             </Fragment>
           ))}
+          <button
+            onClick={runSplit}
+            disabled={Boolean(loading[colKey]) || Boolean(branch.selected && loading[`${branch.id}:${branch.selected}`])}
+            className="ml-auto h-10 shrink-0 rounded-[10px] bg-white px-4 text-[14px] font-bold text-black disabled:bg-white/20 disabled:text-white/60"
+          >
+            쪼개기
+          </button>
         </div>
         {sel && (
           <div className="flex flex-col gap-2 border-t border-white/[0.08] pt-2.5">
@@ -517,16 +574,6 @@ export default function FirstPrinciplesThink({
                 {sel && (
                   <>
                     <div className="flex gap-2 pt-1">
-                      <button
-                        onClick={() =>
-                          n.children?.length && n.childKey === settingsKey(branch)
-                            ? updateBranch(branch.id, (b) => ({ ...b, focus: id, selected: null, trail: [] }))
-                            : void loadColumn(branch, id)
-                        }
-                        className="h-[38px] flex-1 rounded-[10px] bg-[#262626] text-[13px]"
-                      >
-                        쪼개기
-                      </button>
                       <button
                         onClick={() => addBranch({ title: n.title, text: n.text }, n.title)}
                         className="h-[38px] flex-1 rounded-[10px] border border-indigo-300/80 bg-[#262626] text-[13px]"
