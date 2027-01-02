@@ -39,6 +39,9 @@ export type Branch = {
   // text가 비어 있으면 질문(주제 분해), 있으면 카드·막힘(facet 분해)
   subject: { title: string; text: string };
   direction: string;
+  // 렌즈(없음 = null) · 실행결과(인사이트 = null). 예전 저장본엔 없을 수 있다.
+  lens?: import("./lenses").SelectedLens | null;
+  resultType?: import("./constants").BigCategory | null;
   combos: Combo[];
   nodes: Record<string, ThinkNode>;
   rootIds: string[];

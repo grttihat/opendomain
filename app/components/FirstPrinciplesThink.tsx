@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiPath } from "@/lib/apiPath";
 import { kBuiltinDirections } from "@/lib/directions";
+import { AUTO_LENS, kBuiltinLenses, type SelectedLens } from "@/lib/lenses";
+import { kBigCategories, type BigCategory } from "@/lib/constants";
 import type { Branch, Combo, InstitutionSplit, ThinkNode, VerifyState } from "@/lib/institution";
 import type { VerifyReport } from "@/lib/verify";
 
@@ -16,15 +18,29 @@ import type { VerifyReport } from "@/lib/verify";
 const DIRS = kBuiltinDirections.filter((d) => !d.retired);
 const dirLabel = (id: string) => DIRS.find((d) => d.id === id)?.label ?? "원리";
 const uid = () => Math.random().toString(36).slice(2, 10);
+const LENSES: { label: string; value: SelectedLens | null }[] = [
+  { label: "없음", value: null },
+  { label: "자동", value: AUTO_LENS },
+  ...kBuiltinLenses.map((l) => ({ label: l.discipline, value: { discipline: l.discipline, scholar: null } })),
+];
+const lensName = (l: SelectedLens | null | undefined) => (l ? l.discipline : "없음");
+const RESULTS: (BigCategory | null)[] = [null, ...kBigCategories];
+const resultName = (r: BigCategory | null | undefined) => r ?? "인사이트";
+type Sel = "dir" | "lens" | "result";
 
 export type ThinkState = { branches: Branch[]; active: string | null; verify: VerifyState | null };
 
-export function newBranch(subject: { title: string; text: string }, opts: { name?: string; direction?: string; fromRemoved?: number } = {}): Branch {
+export function newBranch(
+  subject: { title: string; text: string },
+  opts: { name?: string; direction?: string; lens?: SelectedLens | null; resultType?: BigCategory | null; fromRemoved?: number } = {},
+): Branch {
   return {
     id: uid(),
     name: opts.name ?? subject.title,
     subject,
     direction: opts.direction ?? "principle",
+    lens: opts.lens ?? null,
+    resultType: opts.resultType ?? null,
     combos: [],
     nodes: {},
     rootIds: [],
@@ -57,7 +73,7 @@ export default function FirstPrinciplesThink({
 }) {
   const [loading, setLoading] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [dirOpen, setDirOpen] = useState(false);
+  const [sel, setSel] = useState<Sel | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const inflight = useRef<Set<string>>(new Set());
 
@@ -88,7 +104,14 @@ export default function FirstPrinciplesThink({
       setLoading((l) => ({ ...l, [key]: b.combos.length && !parentId ? "조합해서 펼치는 중…" : "쪼개는 중…" }));
       try {
         let items: { title: string; text: string }[] = [];
-        const direction = { directionId: b.direction, directionLabel: dirLabel(b.direction) };
+        const removedText = typeof b.fromRemoved === "number" ? split.assumptions[b.fromRemoved]?.text : undefined;
+        const direction = {
+          directionId: b.direction,
+          directionLabel: dirLabel(b.direction),
+          lens: b.lens ?? null,
+          resultType: b.resultType ?? null,
+          userContext: removedText ? `원주제: ${split.question}\n뺀 것: "${removedText}"는 당연하지 않다고 보고 뺐다. 이 전제 없이 생각한다.` : undefined,
+        };
         if (!parentId && b.combos.length) {
           const r = await post<{ ideas: { title: string; summary: string }[] }>("/api/combine", {
             topicText: b.subject.title,
@@ -97,6 +120,9 @@ export default function FirstPrinciplesThink({
               ...b.combos.map((c) => ({ label: "조합", name: c.trait ? `${c.name} · ${c.trait}` : c.name, text: c.trait ?? "" })),
             ],
             directionLabel: dirLabel(b.direction),
+            lens: b.lens ?? null,
+            resultType: b.resultType ?? null,
+            userContext: direction.userContext,
           });
           items = r.ideas.map((i) => ({ title: i.title, text: i.summary }));
         } else if (!parentId && !b.subject.text) {
@@ -134,7 +160,7 @@ export default function FirstPrinciplesThink({
         });
       }
     },
-    [post, updateBranch, split.question],
+    [post, updateBranch, split.question, split.assumptions],
   );
 
   // 갈래를 처음 열면 첫 열을 펼친다.
@@ -153,6 +179,7 @@ export default function FirstPrinciplesThink({
           parentAxis: node.title,
           parentPrinciple: node.text,
           rootTopic: b.subject.title,
+          lens: b.lens ?? null,
         });
         setThink((t) => (t.verify && t.verify.title === node.title ? { ...t, verify: { ...t.verify, report: r.report } } : t));
       } catch (e) {
@@ -164,7 +191,7 @@ export default function FirstPrinciplesThink({
 
   const addBranch = (subject: { title: string; text: string }, name?: string) =>
     setThink((t) => {
-      const nb = newBranch(subject, { name, direction: branch?.direction });
+      const nb = newBranch(subject, { name, direction: branch?.direction, lens: branch?.lens, resultType: branch?.resultType });
       return { ...t, branches: [...t.branches, nb], active: nb.id, verify: null };
     });
 
@@ -172,6 +199,23 @@ export default function FirstPrinciplesThink({
     const next: Branch = { ...b, combos, nodes: {}, rootIds: [], focus: null, selected: null };
     updateBranch(b.id, () => next);
     void loadColumn(next, null);
+  };
+
+  const chip = (on: boolean) => `h-8 rounded-full px-3 text-[12.5px] ${on ? "bg-white font-bold text-black" : "border border-white/20 text-[#c8c8c8]"}`;
+
+  // 사고방향·렌즈·실행결과를 바꾸면 지금 보고 있는 열을 다시 펼친다.
+  const applySetting = (patch: Partial<Pick<Branch, "direction" | "lens" | "resultType">>) => {
+    setSel(null);
+    if (!branch) return;
+    const next = { ...branch, ...patch };
+    if (
+      next.direction === branch.direction &&
+      lensName(next.lens) === lensName(branch.lens) &&
+      (next.resultType ?? null) === (branch.resultType ?? null)
+    )
+      return;
+    updateBranch(branch.id, () => next);
+    void loadColumn(next, branch.focus);
   };
 
   // ── 검증 화면 ──
@@ -229,10 +273,23 @@ export default function FirstPrinciplesThink({
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex max-w-full flex-col rounded-[10px] border border-white bg-[#262626] px-3 py-1">
-            <span className="text-[10px] text-[#a0a0a0]">주제</span>
-            <span className="text-[14px] font-bold leading-5">{branch.subject.title}</span>
-          </span>
+          {typeof branch.fromRemoved === "number" && split.assumptions[branch.fromRemoved] ? (
+            <>
+              <span className="inline-flex max-w-full flex-col rounded-[10px] border border-white bg-[#262626] px-3 py-1">
+                <span className="text-[10px] text-[#a0a0a0]">원주제</span>
+                <span className="text-[14px] font-bold leading-5">{split.question}</span>
+              </span>
+              <span className="inline-flex max-w-full flex-col rounded-[10px] border border-[#3a3a3a] bg-[#1a1a1a] px-2.5 py-1">
+                <span className="text-[10px] text-[#8f8f8f]">뺀 것</span>
+                <span className="text-[13px] text-[#8f8f8f] line-through">{split.assumptions[branch.fromRemoved].text}</span>
+              </span>
+            </>
+          ) : (
+            <span className="inline-flex max-w-full flex-col rounded-[10px] border border-white bg-[#262626] px-3 py-1">
+              <span className="text-[10px] text-[#a0a0a0]">주제</span>
+              <span className="text-[14px] font-bold leading-5">{branch.subject.title}</span>
+            </span>
+          )}
           {branch.combos.map((c, i) => (
             <span key={i} className="inline-flex items-center gap-1 rounded-[10px] border border-sky-400/60 bg-sky-400/10 py-1 pl-2.5 pr-1">
               <span className="flex flex-col">
@@ -248,14 +305,25 @@ export default function FirstPrinciplesThink({
               </button>
             </span>
           ))}
-          <button
-            onClick={() => setDirOpen((o) => !o)}
-            aria-expanded={dirOpen}
-            className={`inline-flex flex-col rounded-[10px] border bg-[#1a1a1a] px-2.5 py-1 text-left ${dirOpen ? "border-white ring-2 ring-white" : "border-white/60"}`}
-          >
-            <span className="text-[10px] text-[#a0a0a0]">사고방향</span>
-            <span className="text-[13px]">{dirLabel(branch.direction)}</span>
-          </button>
+          {(
+            [
+              ["dir", "사고방향", dirLabel(branch.direction)],
+              ["lens", "렌즈", lensName(branch.lens)],
+              ["result", "실행결과", resultName(branch.resultType)],
+            ] as [Sel, string, string][]
+          ).map(([k, label, value]) => (
+            <button
+              key={k}
+              onClick={() => setSel((o) => (o === k ? null : k))}
+              aria-expanded={sel === k}
+              className={`inline-flex flex-col rounded-[10px] border px-2.5 py-1 text-left ${
+                k === "lens" ? "bg-indigo-400/10" : "bg-[#1a1a1a]"
+              } ${sel === k ? "border-white ring-2 ring-white" : k === "lens" ? "border-indigo-400/60" : "border-white/60"}`}
+            >
+              <span className={`text-[10px] ${k === "lens" ? "text-indigo-300" : "text-[#a0a0a0]"}`}>{label}</span>
+              <span className={`text-[13px] ${k === "lens" ? "text-indigo-50" : ""}`}>{value}</span>
+            </button>
+          ))}
           <button
             onClick={() => setSheetOpen(true)}
             className="inline-flex min-h-[40px] items-center rounded-[10px] border border-dashed border-white/40 bg-[#222222] px-3 text-[13px] font-bold"
@@ -263,27 +331,30 @@ export default function FirstPrinciplesThink({
             + 조합
           </button>
         </div>
-        {dirOpen && (
+        {sel && (
           <div className="flex flex-col gap-2 border-t border-white/[0.08] pt-2.5">
-            <span className="text-[12px] text-[#8f8f8f]">사고방향 · 고르면 아래가 다시 펼쳐져요</span>
+            <span className="text-[12px] text-[#8f8f8f]">
+              {sel === "dir" ? "사고방향" : sel === "lens" ? "렌즈" : "실행결과"} · 고르면 아래가 다시 펼쳐져요
+            </span>
             <div className="flex flex-wrap gap-1.5">
-              {DIRS.map((d) => (
-                <button
-                  key={d.id}
-                  onClick={() => {
-                    setDirOpen(false);
-                    if (d.id === branch.direction) return;
-                    const next = { ...branch, direction: d.id };
-                    updateBranch(branch.id, () => next);
-                    void loadColumn(next, branch.focus);
-                  }}
-                  className={`h-8 rounded-full px-3 text-[12.5px] ${
-                    d.id === branch.direction ? "bg-white font-bold text-black" : "border border-white/20 text-[#c8c8c8]"
-                  }`}
-                >
-                  {d.label}
-                </button>
-              ))}
+              {sel === "dir" &&
+                DIRS.map((d) => (
+                  <button key={d.id} onClick={() => applySetting({ direction: d.id })} className={chip(d.id === branch.direction)}>
+                    {d.label}
+                  </button>
+                ))}
+              {sel === "lens" &&
+                LENSES.map((l) => (
+                  <button key={l.label} onClick={() => applySetting({ lens: l.value })} className={chip(lensName(branch.lens) === l.label)}>
+                    {l.label}
+                  </button>
+                ))}
+              {sel === "result" &&
+                RESULTS.map((r) => (
+                  <button key={resultName(r)} onClick={() => applySetting({ resultType: r })} className={chip((branch.resultType ?? null) === r)}>
+                    {resultName(r)}
+                  </button>
+                ))}
             </div>
           </div>
         )}
