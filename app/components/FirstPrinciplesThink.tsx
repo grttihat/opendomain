@@ -14,7 +14,7 @@ import type { VerifyReport } from "@/lib/verify";
 // 아래: facet 트리(한 열이 화면 너비를 채우는 문장 카드)
 // facet 열은 좌우 스와이프로 앞·뒤 열 이동, 오른쪽 위 점으로 위치 표시
 // 쪼개기는 작업대의 버튼 하나: 카드를 골랐으면 그 카드를 한 단계 더(그 카드의 새 낱말이 "축" 블록으로 올라감), 안 골랐으면 지금 열을 다시.
-// 카드: [작업대에 · 새 갈래] = 그 카드를 주제로 새 갈래 · 증명하기
+// 카드: [새 갈래] = 그 카드를 주제로 새 갈래 · 증명하기. 카드를 고르면 작업대가 화면 위에 붙어 따라온다(풀면 제자리).
 // 조합 칩은 아래서 올라오는 시트에서 고르고, 고르면 바로 그 갈래의 결과가 조합으로 다시 펼쳐진다.
 // 검증은 증명 표를 보여 주고, 막힘이 있으면 그 막힘을 주제로 새 갈래를 만들어 다시 사고로 돌아간다.
 
@@ -370,7 +370,7 @@ export default function FirstPrinciplesThink({
       {/* 블록 작업대 */}
       <div
         className={`flex flex-col gap-2.5 rounded-2xl border bg-[#181818] p-3 transition-colors ${
-          branch.selected ? "border-white/60" : "border-white/10"
+          branch.selected ? "sticky top-0 z-20 border-white/60 shadow-[0_8px_24px_rgba(0,0,0,0.6)]" : "border-white/10"
         }`}
       >
         <div className="flex items-center gap-1.5 overflow-x-auto">
@@ -578,7 +578,7 @@ export default function FirstPrinciplesThink({
                         onClick={() => addBranch({ title: n.title, text: n.text }, n.title)}
                         className="h-[38px] flex-1 rounded-[10px] border border-indigo-300/80 bg-[#262626] text-[13px]"
                       >
-                        작업대에 · 새 갈래
+                        새 갈래
                       </button>
                     </div>
                     <div className="flex gap-3.5 px-0.5">
