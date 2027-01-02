@@ -23,3 +23,36 @@ export type InstitutionSplit = {
 };
 
 export type InstitutionResponse = { split?: InstitutionSplit; error?: string };
+
+// ── 사고 단계 (갈래 작업대 + facet 트리 + 조합 + 검증) ──────────────────
+
+// facet 카드 한 장. parent가 null이면 갈래 주제를 바로 쪼갠 첫 열.
+export type ThinkNode = { id: string; title: string; text: string; parent: string | null; children?: string[] };
+
+// 조합 블록: 다른 분야 칩에서 가져다 쓴 특성(trait가 null이면 통째로)
+export type Combo = { name: string; trait: string | null; category?: string };
+
+// 갈래 하나 = 주제 하나. 뺀 질문마다, [작업대에] 누른 카드마다, 검증의 막힘마다 생긴다.
+export type Branch = {
+  id: string;
+  name: string;
+  // text가 비어 있으면 질문(주제 분해), 있으면 카드·막힘(facet 분해)
+  subject: { title: string; text: string };
+  direction: string;
+  combos: Combo[];
+  nodes: Record<string, ThinkNode>;
+  rootIds: string[];
+  // 지금 보고 있는 열의 부모 카드(null = 첫 열)
+  focus: string | null;
+  selected: string | null;
+  // 사회 1에서 뺀 당연한 것의 번호(그 질문에서 나온 갈래면)
+  fromRemoved?: number;
+};
+
+export type VerifyState = {
+  branchId: string;
+  title: string;
+  text: string;
+  report: import("./verify").VerifyReport | null;
+  error?: string;
+};

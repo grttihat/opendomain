@@ -4,30 +4,38 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useIdea } from "../state/IdeaContext";
 import { apiPath } from "@/lib/apiPath";
 import type { InstitutionResponse, InstitutionSplit } from "@/lib/institution";
+import FirstPrinciplesThink, { newBranch, type ThinkState } from "./FirstPrinciplesThink";
 
 // 제1원리 홈 (메인 화면). 주제가 아직 없을 때 사고확장 탭의 첫 화면.
 // 지금 구조(고리) → 기존 제도·통념·습관 분해(사실 / 지금 방식 표) → 당연한 것 빼기(질문이 바뀜)
-// → 바뀐 질문을 사고확장(facet 트리)으로 넘긴다. 단계 막대는 두지 않고,
+// → 뺀 질문마다 갈래가 생겨 사고(작업대 + facet 트리 + 조합 + 검증)로 이어진다. 단계 막대는 두지 않고,
 // 화면 맨 위 초록 한 줄이 직전 단계에서 넘어온 것을 보여 준다.
 // inline: 메인 화면 안에 그린다. 아니면 전체 화면 창(닫기 버튼 포함).
 
 const STORE_KEY = "institution-bench-v1";
 
-type Step = "chain" | "split" | "remove";
+type Step = "chain" | "split" | "remove" | "think";
 
 type Session = {
   problem: string;
   split: InstitutionSplit;
   step: Step;
-  picked: number | null;
+  // 사회 1에서 뺀 당연한 것들(여러 개). 뺀 것마다 질문이 하나씩 바뀐다.
+  removed: number[];
+  think: ThinkState;
 };
+
+const EMPTY_THINK: ThinkState = { branches: [], active: null, verify: null };
 
 function loadSession(): Session | null {
   try {
     const raw = localStorage.getItem(STORE_KEY);
     if (!raw) return null;
-    const s = JSON.parse(raw) as Session;
-    return s && s.problem && s.split ? s : null;
+    const s = JSON.parse(raw) as Session & { picked?: number | null };
+    if (!s || !s.problem || !s.split) return null;
+    // 예전 저장본(하나만 빼기) 옮기기
+    const removed = Array.isArray(s.removed) ? s.removed : typeof s.picked === "number" ? [s.picked] : [];
+    return { problem: s.problem, split: s.split, step: s.step ?? "chain", removed, think: s.think ?? EMPTY_THINK };
   } catch {
     return null;
   }
@@ -65,7 +73,7 @@ export default function InstitutionBench({
   onClose?: () => void;
   inline?: boolean;
 }) {
-  const { apiHeaders, runDecompose } = useIdea();
+  const { apiHeaders } = useIdea();
   const [session, setSession] = useState<Session | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -103,7 +111,7 @@ export default function InstitutionBench({
         const json = (await res.json()) as InstitutionResponse;
         if (my !== reqId.current) return;
         if (!res.ok || json.error || !json.split) throw new Error(json.error || `오류(${res.status})`);
-        setSession({ problem, split: json.split, step: "chain", picked: null });
+        setSession({ problem, split: json.split, step: "chain", removed: [], think: EMPTY_THINK });
       } catch (e) {
         if (my === reqId.current) setError(e instanceof Error ? e.message : "오류가 났어요.");
       } finally {
@@ -125,27 +133,30 @@ export default function InstitutionBench({
   };
 
   const go = (step: Step) => setSession((s) => (s ? { ...s, step } : s));
-  const pick = (i: number) => setSession((s) => (s ? { ...s, picked: s.picked === i ? null : i } : s));
+  const pick = (i: number) =>
+    setSession((s) => (s ? { ...s, removed: s.removed.includes(i) ? s.removed.filter((x) => x !== i) : [...s.removed, i].sort((a, b) => a - b) } : s));
 
-  const startThinking = () => {
-    if (!session || session.picked === null) return;
-    const q = session.split.assumptions[session.picked]?.question;
-    if (!q) return;
-    onClose?.();
-    // 다음에 홈으로 돌아오면 새 주제로 시작한다. 이번 주제는 사고확장 기록에 남는다.
-    reqId.current++;
-    setSession(null);
-    setDraft("");
-    try {
-      localStorage.removeItem(STORE_KEY);
-    } catch {}
-    void runDecompose(q);
-  };
+  const setThink = useCallback((f: (t: ThinkState) => ThinkState) => setSession((s) => (s ? { ...s, think: f(s.think) } : s)), []);
+
+  // 뺀 질문마다 갈래를 만든다(이미 있는 갈래는 그대로). 첫 새 갈래를 연다.
+  const startThinking = () =>
+    setSession((s) => {
+      if (!s || !s.removed.length) return s;
+      const have = new Set(s.think.branches.map((b) => b.fromRemoved).filter((x): x is number => typeof x === "number"));
+      const fresh = s.removed
+        .filter((i) => !have.has(i) && s.split.assumptions[i])
+        .map((i) => newBranch({ title: s.split.assumptions[i].question, text: "" }, { name: s.split.assumptions[i].text, fromRemoved: i }));
+      const branches = [...s.think.branches, ...fresh];
+      const firstRemoved = branches.find((b) => b.fromRemoved === s.removed[0]);
+      const active = fresh[0]?.id ?? firstRemoved?.id ?? s.think.active;
+      return { ...s, step: "think", think: { ...s.think, branches, active, verify: null } };
+    });
 
   if (!open) return null;
 
   const split = session?.split;
-  const picked = session?.picked ?? null;
+  const removed = session?.removed ?? [];
+  const thought = new Set((session?.think.branches ?? []).map((b) => b.fromRemoved));
   const kindWord = split?.kind ?? "제도";
 
   return (
@@ -264,11 +275,11 @@ export default function InstitutionBench({
             />
             <div className="flex items-baseline justify-between">
               <h2 className="text-[15px] font-bold">당연하게 여긴 것</h2>
-              <span className="text-[12px] text-[#a3a3a3]">하나를 빼 보세요</span>
+              <span className="text-[12px] text-[#a3a3a3]">여러 개를 빼도 돼요</span>
             </div>
             <div className="flex flex-col gap-1.5">
               {split.assumptions.map((a, i) =>
-                picked === i ? (
+                removed.includes(i) ? (
                   <button
                     key={i}
                     onClick={() => pick(i)}
@@ -289,26 +300,44 @@ export default function InstitutionBench({
                 ),
               )}
             </div>
-            <div className="flex flex-col gap-2.5 rounded-2xl bg-[#1c1c1c] px-[18px] py-4">
-              {picked !== null && split.assumptions[picked] ? (
-                <>
-                  <span className="text-[12px] text-[#a7f3d0]">질문이 바뀌었어요</span>
-                  <span className="text-[14px] leading-[1.5] text-[#a3a3a3] line-through">{split.question}</span>
-                  <p className="text-[18px] font-bold leading-[1.5]">{split.assumptions[picked].question}</p>
-                </>
-              ) : (
-                <>
-                  <span className="text-[12px] text-[#a3a3a3]">지금 질문</span>
-                  <p className="text-[18px] font-bold leading-[1.5]">{split.question}</p>
-                  <span className="text-[13px] text-[#a3a3a3]">당연한 것 하나를 빼면 질문이 바뀌어요</span>
-                </>
-              )}
-            </div>
+            {removed.length === 0 ? (
+              <div className="flex flex-col gap-2.5 rounded-2xl bg-[#1c1c1c] px-[18px] py-4">
+                <span className="text-[12px] text-[#a3a3a3]">지금 질문</span>
+                <p className="text-[18px] font-bold leading-[1.5]">{split.question}</p>
+                <span className="text-[13px] text-[#a3a3a3]">당연한 것을 빼면 뺀 것마다 질문이 바뀌어요</span>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                <span className="text-[12px] text-[#a7f3d0]">
+                  질문이 {removed.length}개로 바뀌었어요 <span className="text-[#8f8f8f] line-through">{split.question}</span>
+                </span>
+                {removed.map((i) => (
+                  <div key={i} className="flex flex-col gap-1.5 rounded-2xl bg-[#1c1c1c] px-[18px] py-3.5">
+                    <span className="flex items-center justify-between gap-2 text-[12px] text-[#8f8f8f]">
+                      <span className="line-through">{split.assumptions[i]?.text}</span>
+                      {thought.has(i) && <span className="shrink-0 text-[#d4d4d4]">사고함 ✓</span>}
+                    </span>
+                    <p className="text-[17px] font-bold leading-[1.5]">{split.assumptions[i]?.question}</p>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="flex-1" />
-            <button onClick={startThinking} disabled={picked === null} className={MAIN_BTN}>
-              이 질문으로 사고 시작
+            <button onClick={startThinking} disabled={removed.length === 0} className={MAIN_BTN}>
+              {removed.length > 1 ? `뺀 질문 ${removed.length}개로 사고 시작` : "이 질문으로 사고 시작"}
             </button>
           </>
+        )}
+
+        {session && split && session.step === "think" && (
+          <FirstPrinciplesThink
+            split={split}
+            think={session.think}
+            setThink={setThink}
+            apiHeaders={apiHeaders}
+            headerText={`뺀 것: ${removed.map((i) => split.assumptions[i]?.text).filter(Boolean).join(" · ") || "없음"}`}
+            onBack={() => go("remove")}
+          />
         )}
       </div>
     </div>
