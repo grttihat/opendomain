@@ -5,10 +5,11 @@ import { useIdea } from "../state/IdeaContext";
 import { apiPath } from "@/lib/apiPath";
 import type { InstitutionResponse, InstitutionSplit } from "@/lib/institution";
 
-// 제도 다시 짜기 (제1원리형 사회 줄).
-// 지금 구조(고리) → 기존 제도 분해(사실 / 지금 방식 표) → 당연한 것 빼기(질문이 바뀜)
-// → 바뀐 질문을 사고확장(홈 facet 트리)으로 넘긴다. 단계 막대는 두지 않고,
+// 제1원리 홈 (메인 화면). 주제가 아직 없을 때 사고확장 탭의 첫 화면.
+// 지금 구조(고리) → 기존 제도·통념·습관 분해(사실 / 지금 방식 표) → 당연한 것 빼기(질문이 바뀜)
+// → 바뀐 질문을 사고확장(facet 트리)으로 넘긴다. 단계 막대는 두지 않고,
 // 화면 맨 위 초록 한 줄이 직전 단계에서 넘어온 것을 보여 준다.
+// inline: 메인 화면 안에 그린다. 아니면 전체 화면 창(닫기 버튼 포함).
 
 const STORE_KEY = "institution-bench-v1";
 
@@ -55,7 +56,15 @@ function LockIcon() {
 const MAIN_BTN =
   "h-[54px] w-full shrink-0 rounded-[14px] bg-white text-[16px] font-bold text-black disabled:bg-white/20 disabled:text-white/60";
 
-export default function InstitutionBench({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function InstitutionBench({
+  open = true,
+  onClose,
+  inline = false,
+}: {
+  open?: boolean;
+  onClose?: () => void;
+  inline?: boolean;
+}) {
   const { apiHeaders, runDecompose } = useIdea();
   const [session, setSession] = useState<Session | null>(null);
   const [draft, setDraft] = useState("");
@@ -122,7 +131,14 @@ export default function InstitutionBench({ open, onClose }: { open: boolean; onC
     if (!session || session.picked === null) return;
     const q = session.split.assumptions[session.picked]?.question;
     if (!q) return;
-    onClose();
+    onClose?.();
+    // 다음에 홈으로 돌아오면 새 주제로 시작한다. 이번 주제는 사고확장 기록에 남는다.
+    reqId.current++;
+    setSession(null);
+    setDraft("");
+    try {
+      localStorage.removeItem(STORE_KEY);
+    } catch {}
     void runDecompose(q);
   };
 
@@ -130,39 +146,57 @@ export default function InstitutionBench({ open, onClose }: { open: boolean; onC
 
   const split = session?.split;
   const picked = session?.picked ?? null;
+  const kindWord = split?.kind ?? "제도";
 
   return (
-    <div className="fixed inset-0 z-[70] flex flex-col bg-[#111111] text-[#f5f5f5]" style={{ paddingTop: "env(safe-area-inset-top, 0px)" }}>
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-white/[0.08] px-3">
-        <button onClick={onClose} aria-label="제도 다시 짜기 닫기" className="flex h-11 w-11 items-center justify-center text-[#a0a0a0] hover:text-white">
-          <svg viewBox="0 0 24 24" fill="none" className="h-6 w-6" aria-hidden>
-            <path d="M15 6l-6 6 6 6" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-        <h1 className="flex-1 text-[15px] font-bold">제도 다시 짜기</h1>
-        {session && (
-          <button onClick={reset} className="h-9 rounded-full border border-white/20 px-3 text-[12px] text-[#c8c8c8] hover:text-white">
-            새 문제
+    <div
+      className={
+        inline
+          ? "flex min-h-0 flex-1 flex-col text-[#f5f5f5]"
+          : "fixed inset-0 z-[70] flex flex-col bg-[#111111] text-[#f5f5f5]"
+      }
+      style={inline ? undefined : { paddingTop: "env(safe-area-inset-top, 0px)" }}
+    >
+      {inline ? (
+        <div className="flex h-12 shrink-0 items-center justify-end px-4 pt-2">
+          {session && (
+            <button onClick={reset} className="h-9 rounded-full border border-white/20 px-3 text-[12px] text-[#c8c8c8] hover:text-white">
+              새 주제
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-white/[0.08] px-3">
+          <button onClick={onClose} aria-label="닫기" className="flex h-11 w-11 items-center justify-center text-[#a0a0a0] hover:text-white">
+            <svg viewBox="0 0 24 24" fill="none" className="h-6 w-6" aria-hidden>
+              <path d="M15 6l-6 6 6 6" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
           </button>
-        )}
-      </div>
+          <h1 className="flex-1 text-[15px] font-bold">제1원리로 보기</h1>
+          {session && (
+            <button onClick={reset} className="h-9 rounded-full border border-white/20 px-3 text-[12px] text-[#c8c8c8] hover:text-white">
+              새 주제
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="mx-auto flex w-full max-w-[640px] min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-5 pb-6 pt-4">
         {!session && (
           <div className="flex flex-col gap-3 pt-4">
             <label htmlFor="institution-problem" className="text-[15px] font-bold">
-              바꾸고 싶은 사회 문제를 한 문장으로
+              고민이나 주제를 한 문장으로
             </label>
             <textarea
               id="institution-problem"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               rows={3}
-              placeholder="예: AI가 일을 다 하면 뭘 먹고 살지?"
+              placeholder="예: AI가 일을 다 하면 뭘 먹고 살지? · 행복이란 뭘까? · 아침마다 너무 피곤해"
               className="w-full resize-none rounded-xl border border-white/15 bg-[#0f0f0f] p-3 text-[15px] leading-6 text-white outline-none focus:border-white/40"
             />
             <p className="text-[12px] leading-5 text-[#8f8f8f]">
-              AI가 지금 구조를 고리로 풀고, 바꿀 수 없는 사실과 사람이 정한 방식을 나눠 보여 줘요.
+              AI가 지금 흐름을 고리로 풀고, 바꿀 수 없는 사실과 사람이 정해 온 방식을 나눠 보여 줘요.
             </p>
             {error && <p className="text-[13px] text-[#fca5a5]">{error}</p>}
             <button onClick={() => void start(draft)} disabled={!draft.trim() || busy} className={MAIN_BTN}>
@@ -188,7 +222,7 @@ export default function InstitutionBench({ open, onClose }: { open: boolean; onC
             </div>
             <div className="flex-1" />
             <button onClick={() => go("split")} className={MAIN_BTN}>
-              기존 제도 분해하기
+              기존 {kindWord} 분해하기
             </button>
           </>
         )}
@@ -204,7 +238,7 @@ export default function InstitutionBench({ open, onClose }: { open: boolean; onC
                   <LockIcon />
                   바꿀 수 없는 사실
                 </span>
-                <span className="text-[#a3a3a3]">지금 방식 · 사람이 정함</span>
+                <span className="text-[#a3a3a3]">지금 {kindWord} · 사람이 정함</span>
               </div>
               {split.rows.map((r, i) => (
                 <div key={i} className="grid grid-cols-[40px_minmax(0,1fr)_minmax(0,1fr)] items-stretch gap-1.5">
@@ -224,7 +258,7 @@ export default function InstitutionBench({ open, onClose }: { open: boolean; onC
         {session && split && session.step === "remove" && (
           <>
             <GreenLine
-              text={`지금 방식 ${split.rows.length}개 → 당연한 것 ${split.assumptions.length}개로 추림`}
+              text={`지금 ${kindWord} ${split.rows.length}개 → 당연한 것 ${split.assumptions.length}개로 추림`}
               action="표 보기"
               onAction={() => go("split")}
             />

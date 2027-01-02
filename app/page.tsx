@@ -57,7 +57,6 @@ function PageInner() {
   const [businessInfoOpen, setBusinessInfoOpen] = useState(false);
   const [spaceScanOpen, setSpaceScanOpen] = useState(false);
   const [inventOpen, setInventOpen] = useState(false);
-  const [institutionOpen, setInstitutionOpen] = useState(false);
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
   // Topic home mode — null by default so the BottomBar stays hidden until
   // the user explicitly picks 분해 / 확장 / 증명 from the TopBar.
@@ -96,6 +95,9 @@ function PageInner() {
   // 하단 컨트롤러에서 방향·렌즈를 고르고 제출해야 분해가 실행된다.
   const isFreshTopicHome =
     inputMode === "topic" && !decomposition && !inTopicPage;
+  // 메인 화면: 주제가 아직 없으면(스테이징 전) 제1원리 홈을 보여 준다.
+  // "이 질문으로 사고 시작"을 누르면 pendingTopic이 잡히고 기존 사고확장 화면으로 넘어간다.
+  const showFirstPrinciplesHome = isFreshTopicHome && !pendingTopic;
   // 축·원리 스코프에서 실행하면(분해·증명·조합) 첫 주제 분해 때처럼 상·하단
   // 컨트롤러를 모두 접는다. 다른 축/원리를 고르면 다시 펼친다.
   const [controllersCollapsed, setControllersCollapsed] = useState(false);
@@ -177,7 +179,6 @@ function PageInner() {
         onOpenBusinessInfo={() => setBusinessInfoOpen(true)}
         onOpenSpaceScan={() => setSpaceScanOpen(true)}
         onOpenInvent={() => setInventOpen(true)}
-        onOpenInstitution={() => setInstitutionOpen(true)}
       />
       {/* Mobile hamburger — top-left, opens the session history drawer.
           No bg, just the icon. Hidden on the memo tab (a back button
@@ -282,7 +283,11 @@ function PageInner() {
                   : "flex"
             }`}
           >
-            {showTopicShell ? (
+            {showTopicShell && showFirstPrinciplesHome ? (
+              <div className="flex min-h-0 flex-1 flex-col pt-8 md:pt-0">
+                <InstitutionBench inline />
+              </div>
+            ) : showTopicShell ? (
               <>
                 {/* 인풋바는 항상 상단에 남고, 분해/확장/증명 탭만 facet
                     축/원리 클릭 시 펼쳐진다. */}
@@ -387,14 +392,12 @@ function PageInner() {
         onOpenBusinessInfo={() => setBusinessInfoOpen(true)}
         onOpenSpaceScan={() => setSpaceScanOpen(true)}
         onOpenInvent={() => setInventOpen(true)}
-        onOpenInstitution={() => setInstitutionOpen(true)}
       />
       <SpaceScanner
         open={spaceScanOpen}
         onClose={() => setSpaceScanOpen(false)}
       />
       <InventBench open={inventOpen} onClose={() => setInventOpen(false)} />
-      <InstitutionBench open={institutionOpen} onClose={() => setInstitutionOpen(false)} />
       <LoginModal
         open={loginModalOpen}
         onClose={() => setLoginModalOpen(false)}

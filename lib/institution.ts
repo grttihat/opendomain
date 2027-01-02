@@ -8,7 +8,11 @@ export type SplitRow = { element: string; fact: string; now: string };
 // 당연하게 여긴 것 하나와, 그걸 뺐을 때 바뀌는 질문
 export type Assumption = { text: string; question: string };
 
+// 주제 종류 — "지금 방식"이 무엇인지: 사회 제도 / 다들 믿는 통념 / 늘 해 오던 습관 / 지금 제품의 설계
+export type SplitKind = "제도" | "통념" | "습관" | "설계";
+
 export type InstitutionSplit = {
+  kind: SplitKind;
   // 사용자 문장을 질문 하나로
   question: string;
   // 지금 구조의 고리 3~5개(마지막 고리가 처음으로 돌아가면 loop)
