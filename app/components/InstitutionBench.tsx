@@ -13,6 +13,15 @@ import FirstPrinciplesThink, { newBranch, type ThinkState } from "./FirstPrincip
 // inline: 메인 화면 안에 그린다. 아니면 전체 화면 창(닫기 버튼 포함).
 
 const STORE_KEY = "institution-bench-v1";
+// 왼쪽 서랍의 "새 주제 시작"이 보내는 신호 — 받으면 홈을 비우고 입력 화면으로.
+export const FIRST_PRINCIPLES_RESET = "first-principles-reset";
+export function resetFirstPrinciplesHome() {
+  // 홈이 아직 안 떠 있어도 다음에 열릴 때 빈 화면이 되도록 저장본부터 지운다.
+  try {
+    localStorage.removeItem(STORE_KEY);
+  } catch {}
+  window.dispatchEvent(new Event(FIRST_PRINCIPLES_RESET));
+}
 
 type Step = "chain" | "split" | "remove" | "think";
 
@@ -131,6 +140,22 @@ export default function InstitutionBench({
       localStorage.removeItem(STORE_KEY);
     } catch {}
   };
+
+  // 서랍의 "새 주제 시작": 지금 주제를 비우고 빈 입력 화면으로.
+  useEffect(() => {
+    const onReset = () => {
+      reqId.current++;
+      setBusy(false);
+      setError(null);
+      setDraft("");
+      setSession(null);
+      try {
+        localStorage.removeItem(STORE_KEY);
+      } catch {}
+    };
+    window.addEventListener(FIRST_PRINCIPLES_RESET, onReset);
+    return () => window.removeEventListener(FIRST_PRINCIPLES_RESET, onReset);
+  }, []);
 
   const go = (step: Step) => setSession((s) => (s ? { ...s, step } : s));
   const pick = (i: number) =>

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { useIdea } from "../state/IdeaContext";
+import { resetFirstPrinciplesHome } from "./InstitutionBench";
 
 type Props = {
   open: boolean;
@@ -107,6 +108,8 @@ export default function SessionHistoryDrawer({
           <button
             onClick={() => {
               startTopicDraft();
+              // 제1원리 홈도 새 주제로 비운다(하단 사고확장 탭은 지금 작업을 그대로 둔다).
+              resetFirstPrinciplesHome();
               onClose();
             }}
             className="flex w-full items-center gap-2 rounded-md bg-white/[0.08] px-3 py-3.5 text-left text-[14px] text-text-primary hover:bg-white/[0.14]"
