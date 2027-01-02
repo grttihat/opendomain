@@ -145,7 +145,12 @@ export default function InstitutionBench({
       const have = new Set(s.think.branches.map((b) => b.fromRemoved).filter((x): x is number => typeof x === "number"));
       const fresh = s.removed
         .filter((i) => !have.has(i) && s.split.assumptions[i])
-        .map((i) => newBranch({ title: s.split.assumptions[i].question, text: "" }, { name: s.split.assumptions[i].text, fromRemoved: i }));
+        .map((i) =>
+          newBranch(
+            { title: s.split.assumptions[i].question, text: "" },
+            { name: s.split.assumptions[i].text, fromRemoved: i, words: s.split.assumptions[i].words },
+          ),
+        );
       const branches = [...s.think.branches, ...fresh];
       const firstRemoved = branches.find((b) => b.fromRemoved === s.removed[0]);
       const active = fresh[0]?.id ?? firstRemoved?.id ?? s.think.active;
@@ -169,13 +174,7 @@ export default function InstitutionBench({
       style={inline ? undefined : { paddingTop: "env(safe-area-inset-top, 0px)" }}
     >
       {inline ? (
-        <div className="flex h-12 shrink-0 items-center justify-end px-4 pt-2">
-          {session && (
-            <button onClick={reset} className="h-9 rounded-full border border-white/20 px-3 text-[12px] text-[#c8c8c8] hover:text-white">
-              새 주제
-            </button>
-          )}
-        </div>
+        <div className="h-3 shrink-0" />
       ) : (
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-white/[0.08] px-3">
           <button onClick={onClose} aria-label="닫기" className="flex h-11 w-11 items-center justify-center text-[#a0a0a0] hover:text-white">

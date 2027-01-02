@@ -42,9 +42,10 @@ const SYSTEM = `너는 제1원리 사고의 엔진이다. 사용자가 적은 �
    - 서로 다른 고리에서 고른다. 표의 문장을 그대로 베끼지 말고 사람들이 실제로 믿는 말투로 쓴다.
    - 문제가 지키려는 것(먹고 살아야 한다, 건강해야 한다, 비를 안 맞아야 한다 같은 요구)은 넣지 않는다. 그건 바꿀 대상이 아니라 고정 조건이다.
    - question: 그 가정을 뺐을 때 생기는 새 질문 하나(40자 안팎, "왜 ~일까?" 또는 "~하려면 무엇이 필요할까?" 꼴). 해답을 말하지 않는다.
+   - words: 그 question의 핵심 낱말 3~5개. 조사·이음말·의문사(왜, 무엇, 어떻게, 아직, 꼭)는 빼고, 동사·형용사는 명사꼴로(묶여 있을까 → 묶임). 각 2~6자.
 
 JSON으로만:
-{"kind":"제도|통념|습관|설계","question":"","chain":["",""],"loop":true,"rows":[{"element":"","fact":"","now":""}],"assumptions":[{"text":"","question":""}]}`;
+{"kind":"제도|통념|습관|설계","question":"","chain":["",""],"loop":true,"rows":[{"element":"","fact":"","now":""}],"assumptions":[{"text":"","question":"","words":[""]}]}`;
 
 function parseJson(content: string): Record<string, unknown> {
   return JSON.parse(content.replace(/^```(?:json)?|```$/g, "").trim()) as Record<string, unknown>;
@@ -62,7 +63,8 @@ function clean(o: Record<string, unknown>, problem: string): InstitutionSplit | 
   const assumptions: Assumption[] = (Array.isArray(o.assumptions) ? o.assumptions : [])
     .map((a) => {
       const x = (a ?? {}) as Record<string, unknown>;
-      return { text: str(x.text, 40), question: str(x.question, 120) };
+      const words = (Array.isArray(x.words) ? x.words : []).map((w) => str(w, 12)).filter(Boolean).slice(0, 6);
+      return { text: str(x.text, 40), question: str(x.question, 120), ...(words.length ? { words } : {}) };
     })
     .filter((a) => a.text && a.question)
     .slice(0, 4);

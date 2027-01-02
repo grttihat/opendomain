@@ -1,17 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { apiPath } from "@/lib/apiPath";
 import { kBuiltinDirections } from "@/lib/directions";
 import { AUTO_LENS, kBuiltinLenses, type SelectedLens } from "@/lib/lenses";
 import { kBigCategories, type BigCategory } from "@/lib/constants";
-import type { Branch, Combo, InstitutionSplit, ThinkNode, VerifyState } from "@/lib/institution";
+import type { Branch, Combo, InstitutionSplit, ThinkNode, VerifyState, WordBlock } from "@/lib/institution";
 import type { VerifyReport } from "@/lib/verify";
 
 // 제1원리 홈의 사고 단계.
 // 위: 블록 작업대(갈래 탭 · 주제 블록 · 조합 블록 · 사고방향 블록 · [+ 조합])
 // 아래: facet 트리(한 열이 화면 너비를 채우는 문장 카드)
-// 카드: [더 쪼개기] = 같은 갈래 안 깊이 · [작업대에 · 새 갈래] = 그 카드를 주제로 새 갈래 · 증명하기
+// 카드: [쪼개기] = 같은 갈래 안 깊이 · [작업대에 · 새 갈래] = 그 카드를 주제로 새 갈래 · 증명하기
 // 조합 칩은 아래서 올라오는 시트에서 고르고, 고르면 바로 그 갈래의 결과가 조합으로 다시 펼쳐진다.
 // 검증은 증명 표를 보여 주고, 막힘이 있으면 그 막힘을 주제로 새 갈래를 만들어 다시 사고로 돌아간다.
 
@@ -28,16 +28,42 @@ const RESULTS: (BigCategory | null)[] = [null, ...kBigCategories];
 const resultName = (r: BigCategory | null | undefined) => r ?? "인사이트";
 type Sel = "dir" | "lens" | "result";
 
+// 블록 사이 연결 부호. 칩이 있으면 "+", 없으면(렌즈 없음 등) "-". 꺼진 블록 앞 부호는 흐리게.
+function Plus({ sign = "+", faded = false }: { sign?: "+" | "-"; faded?: boolean }) {
+  return (
+    <span aria-hidden className={`text-[13px] text-[#6b6b6b] ${faded ? "opacity-35" : ""}`}>
+      {sign}
+    </span>
+  );
+}
+
+// 주제 문장을 낱말 블록으로(AI가 준 낱말이 없을 때의 규칙). 조사·이음말·의문사를 뗀다.
+const STOP = new Set(["왜", "무엇", "무엇이", "무엇을", "어떻게", "아직", "꼭", "더", "그", "이", "저", "할까", "일까", "있을까", "없을까", "필요할까", "위해", "때", "것", "수"]);
+const JOSA = /(으로서|으로써|에서는|에게서|이라는|라는|으로|에서|에게|까지|부터|처럼|보다|이나|이라|하고|과|와|은|는|이|가|을|를|의|에|도|만|로)$/;
+export function toWords(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of text.replace(/[?!.,·“”"'()]/g, " ").split(/\s+/)) {
+    let w = raw.trim();
+    if (!w) continue;
+    if (w.length > 2) w = w.replace(JOSA, "");
+    if (w.length < 1 || STOP.has(w) || STOP.has(raw)) continue;
+    if (!out.includes(w)) out.push(w);
+  }
+  return out.slice(0, 6);
+}
+const wordsOf = (b: Branch): WordBlock[] => b.words ?? toWords(b.subject.title).map((text) => ({ text, on: true }));
+
 export type ThinkState = { branches: Branch[]; active: string | null; verify: VerifyState | null };
 
 export function newBranch(
   subject: { title: string; text: string },
-  opts: { name?: string; direction?: string; lens?: SelectedLens | null; resultType?: BigCategory | null; fromRemoved?: number } = {},
+  opts: { name?: string; direction?: string; lens?: SelectedLens | null; resultType?: BigCategory | null; fromRemoved?: number; words?: string[] } = {},
 ): Branch {
   return {
     id: uid(),
     name: opts.name ?? subject.title,
     subject,
+    words: (opts.words?.length ? opts.words : toWords(subject.title)).map((text) => ({ text, on: true })),
     direction: opts.direction ?? "principle",
     lens: opts.lens ?? null,
     resultType: opts.resultType ?? null,
@@ -101,7 +127,8 @@ export default function FirstPrinciplesThink({
       if (inflight.current.has(key)) return;
       inflight.current.add(key);
       setErrors((e) => ({ ...e, [key]: "" }));
-      setLoading((l) => ({ ...l, [key]: b.combos.length && !parentId ? "조합해서 펼치는 중…" : "쪼개는 중…" }));
+      const combos = b.combos.filter((c) => !c.off);
+      setLoading((l) => ({ ...l, [key]: combos.length && !parentId ? "조합해서 펼치는 중…" : "쪼개는 중…" }));
       try {
         let items: { title: string; text: string }[] = [];
         const removedText = typeof b.fromRemoved === "number" ? split.assumptions[b.fromRemoved]?.text : undefined;
@@ -110,14 +137,24 @@ export default function FirstPrinciplesThink({
           directionLabel: dirLabel(b.direction),
           lens: b.lens ?? null,
           resultType: b.resultType ?? null,
-          userContext: removedText ? `원주제: ${split.question}\n뺀 것: "${removedText}"는 당연하지 않다고 보고 뺐다. 이 전제 없이 생각한다.` : undefined,
+          userContext: undefined as string | undefined,
         };
-        if (!parentId && b.combos.length) {
+        const words = wordsOf(b);
+        const onWords = words.filter((w) => w.on).map((w) => w.text);
+        const offWords = words.filter((w) => !w.on).map((w) => w.text);
+        const ctx = [
+          removedText ? `원주제: ${split.question}\n뺀 것: "${removedText}"는 당연하지 않다고 보고 뺐다. 이 전제 없이 생각한다.` : "",
+          offWords.length ? `중심 낱말: ${onWords.join(", ") || "(없음)"}\n쓰지 않을 낱말: ${offWords.join(", ")} — 이 말들은 빼고 생각한다.` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        direction.userContext = ctx || undefined;
+        if (!parentId && combos.length) {
           const r = await post<{ ideas: { title: string; summary: string }[] }>("/api/combine", {
             topicText: b.subject.title,
             pieces: [
               { label: "주제", name: b.subject.title, text: b.subject.text },
-              ...b.combos.map((c) => ({ label: "조합", name: c.trait ? `${c.name} · ${c.trait}` : c.name, text: c.trait ?? "" })),
+              ...combos.map((c) => ({ label: "조합", name: c.trait ? `${c.name} · ${c.trait}` : c.name, text: c.trait ?? "" })),
             ],
             directionLabel: dirLabel(b.direction),
             lens: b.lens ?? null,
@@ -147,7 +184,7 @@ export default function FirstPrinciplesThink({
             return id;
           });
           if (parentId && nodes[parentId]) nodes[parentId] = { ...nodes[parentId], children: ids };
-          return { ...cur, nodes, rootIds: parentId ? cur.rootIds : ids, focus: parentId, selected: null };
+          return { ...cur, nodes, rootIds: parentId ? cur.rootIds : ids, focus: parentId, selected: null, trail: [] };
         });
       } catch (e) {
         setErrors((er) => ({ ...er, [key]: e instanceof Error ? e.message : "오류가 났어요." }));
@@ -240,6 +277,12 @@ export default function FirstPrinciplesThink({
 
   const colKey = `${branch.id}:${branch.focus ?? "root"}`;
   const colIds = branch.focus ? branch.nodes[branch.focus]?.children ?? [] : branch.rootIds;
+  // [다음 ›]: 위로 나오기 전에 보던 더 깊은 열(지금 열의 카드가 부모일 때만)
+  const nextCandidate = branch.trail?.[0];
+  const nextId =
+    nextCandidate && branch.nodes[nextCandidate]?.parent === branch.focus && branch.nodes[nextCandidate]?.children?.length
+      ? nextCandidate
+      : null;
   const path: ThinkNode[] = [];
   for (let id = branch.focus; id; id = branch.nodes[id]?.parent ?? null) {
     const n = branch.nodes[id];
@@ -272,51 +315,79 @@ export default function FirstPrinciplesThink({
             </button>
           ))}
         </div>
+        {/* 재료 줄: 주제 낱말 + 조합 칩. 누르면 켜고 끔(끈 블록은 쪼개기에 안 씀) */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex max-w-full flex-col rounded-[10px] border border-white bg-[#262626] px-3 py-1">
-            <span className="text-[10px] text-[#a0a0a0]">주제</span>
-            <span className="text-[14px] font-bold leading-5">{branch.subject.title}</span>
-          </span>
-          {branch.combos.map((c, i) => (
-            <span key={i} className="inline-flex items-center gap-1 rounded-[10px] border border-sky-400/60 bg-sky-400/10 py-1 pl-2.5 pr-1">
-              <span className="flex flex-col">
-                <span className="text-[10px] text-sky-300">조합</span>
-                <span className="text-[13px] text-sky-50">{c.trait ? `${c.name} · ${c.trait}` : c.name}</span>
-              </span>
+          {wordsOf(branch).map((w, i) => (
+            <Fragment key={`w${i}`}>
+              {i > 0 && <Plus faded={!w.on} />}
               <button
-                aria-label={`${c.name} 빼기`}
-                onClick={() => setCombos(branch, branch.combos.filter((_, j) => j !== i))}
-                className="flex h-8 w-7 items-center justify-center text-sky-200 hover:text-white"
+                onClick={() =>
+                  updateBranch(branch.id, (b) => ({ ...b, words: wordsOf(b).map((x, j) => (j === i ? { ...x, on: !x.on } : x)) }))
+                }
+                aria-pressed={w.on}
+                className={`inline-flex flex-col rounded-[10px] border border-white/70 bg-[#262626] px-2.5 py-1 text-left ${w.on ? "" : "opacity-35"}`}
               >
-                ×
+                <span className="text-[10px] text-[#a0a0a0]">{w.on ? "주제" : "주제 · 꺼짐"}</span>
+                <span className="text-[14px] font-bold leading-5">{w.text}</span>
               </button>
-            </span>
+            </Fragment>
           ))}
-          {(
-            [
-              ["dir", "사고방향", dirLabel(branch.direction)],
-              ["lens", "렌즈", lensName(branch.lens)],
-              ["result", "실행결과", resultName(branch.resultType)],
-            ] as [Sel, string, string][]
-          ).map(([k, label, value]) => (
-            <button
-              key={k}
-              onClick={() => setSel((o) => (o === k ? null : k))}
-              aria-expanded={sel === k}
-              className={`inline-flex flex-col rounded-[10px] border px-2.5 py-1 text-left ${
-                k === "lens" ? "bg-indigo-400/10" : "bg-[#1a1a1a]"
-              } ${sel === k ? "border-white ring-2 ring-white" : k === "lens" ? "border-indigo-400/60" : "border-white/60"}`}
-            >
-              <span className={`text-[10px] ${k === "lens" ? "text-indigo-300" : "text-[#a0a0a0]"}`}>{label}</span>
-              <span className={`text-[13px] ${k === "lens" ? "text-indigo-50" : ""}`}>{value}</span>
-            </button>
+          {branch.combos.map((c, i) => (
+            <Fragment key={`c${i}`}>
+              <Plus faded={!!c.off} />
+              <span className={`inline-flex items-center gap-1 rounded-[10px] border border-sky-400/60 bg-sky-400/10 py-1 pl-2.5 pr-1 ${c.off ? "opacity-35" : ""}`}>
+                <button
+                  onClick={() => setCombos(branch, branch.combos.map((x, j) => (j === i ? { ...x, off: !x.off } : x)))}
+                  aria-pressed={!c.off}
+                  className="flex flex-col text-left"
+                >
+                  <span className="text-[10px] text-sky-300">{c.off ? "조합 · 꺼짐" : "조합"}</span>
+                  <span className="text-[13px] text-sky-50">{c.trait ? `${c.name} · ${c.trait}` : c.name}</span>
+                </button>
+                <button
+                  aria-label={`${c.name} 빼기`}
+                  onClick={() => setCombos(branch, branch.combos.filter((_, j) => j !== i))}
+                  className="flex h-8 w-7 items-center justify-center text-sky-200 hover:text-white"
+                >
+                  ×
+                </button>
+              </span>
+            </Fragment>
           ))}
           <button
             onClick={() => setSheetOpen(true)}
-            className="inline-flex min-h-[40px] items-center rounded-[10px] border border-dashed border-white/40 bg-[#222222] px-3 text-[13px] font-bold"
+            className="ml-1 inline-flex min-h-[40px] items-center rounded-[10px] border border-dashed border-white/40 bg-[#222222] px-3 text-[13px] font-bold"
           >
             + 조합
           </button>
+        </div>
+        {/* 설정 줄: 사고방향·렌즈·실행결과. 칩이 없으면 앞 부호가 "-". 카드를 고르면 이 줄이 밝아진다 */}
+        <div
+          className={`flex flex-wrap items-center gap-1.5 border-t border-white/[0.08] pt-2.5 ${
+            branch.selected ? "rounded-b-lg shadow-[0_0_0_1px_rgba(255,255,255,0.18)]" : ""
+          }`}
+        >
+          {(
+            [
+              ["dir", "사고방향", dirLabel(branch.direction), true],
+              ["lens", "렌즈", lensName(branch.lens), !!branch.lens],
+              ["result", "실행결과", resultName(branch.resultType), !!branch.resultType],
+            ] as [Sel, string, string, boolean][]
+          ).map(([k, label, value, has], i) => (
+            <Fragment key={k}>
+              {i > 0 && <Plus sign={has ? "+" : "-"} />}
+              <button
+                onClick={() => setSel((o) => (o === k ? null : k))}
+                aria-expanded={sel === k}
+                className={`inline-flex flex-col rounded-[10px] border px-2.5 py-1 text-left ${
+                  k === "lens" ? "bg-indigo-400/10" : "bg-[#1a1a1a]"
+                } ${sel === k ? "border-white ring-2 ring-white" : k === "lens" ? "border-indigo-400/60" : "border-white/60"}`}
+              >
+                <span className={`text-[10px] ${k === "lens" ? "text-indigo-300" : "text-[#a0a0a0]"}`}>{label}</span>
+                <span className={`text-[13px] ${k === "lens" ? "text-indigo-50" : ""}`}>{value}</span>
+              </button>
+            </Fragment>
+          ))}
         </div>
         {sel && (
           <div className="flex flex-col gap-2 border-t border-white/[0.08] pt-2.5">
@@ -352,7 +423,14 @@ export default function FirstPrinciplesThink({
         <div className="flex items-center gap-2">
           {branch.focus && (
             <button
-              onClick={() => updateBranch(branch.id, (b) => ({ ...b, focus: b.nodes[b.focus ?? ""]?.parent ?? null, selected: b.focus }))}
+              onClick={() =>
+                updateBranch(branch.id, (b) => ({
+                  ...b,
+                  focus: b.nodes[b.focus ?? ""]?.parent ?? null,
+                  selected: b.focus,
+                  trail: b.focus ? [b.focus, ...(b.trail ?? [])] : b.trail,
+                }))
+              }
               className="h-8 shrink-0 rounded-full bg-[#1c1c1c] px-2.5 text-[12px] text-[#c8c8c8]"
             >
               ‹ 위로
@@ -364,6 +442,16 @@ export default function FirstPrinciplesThink({
               {dirLabel(branch.direction)} {colIds.length || ""}
             </span>
           </span>
+          {nextId && (
+            <button
+              onClick={() =>
+                updateBranch(branch.id, (b) => ({ ...b, focus: nextId, selected: null, trail: (b.trail ?? []).slice(1) }))
+              }
+              className="h-8 shrink-0 rounded-full bg-[#1c1c1c] px-2.5 text-[12px] text-[#c8c8c8]"
+            >
+              다음 ›
+            </button>
+          )}
         </div>
         {loading[colKey] && <div className="rounded-2xl bg-[#1a1a1a] px-4 py-5 text-[13px] text-[#8f8f8f]">{loading[colKey]}</div>}
         {errors[colKey] && !loading[colKey] && (
@@ -392,10 +480,10 @@ export default function FirstPrinciplesThink({
                   <>
                     <div className="flex gap-2 pt-1">
                       <button
-                        onClick={() => (n.children?.length ? updateBranch(branch.id, (b) => ({ ...b, focus: id, selected: null })) : void loadColumn(branch, id))}
+                        onClick={() => (n.children?.length ? updateBranch(branch.id, (b) => ({ ...b, focus: id, selected: null, trail: [] })) : void loadColumn(branch, id))}
                         className="h-[38px] flex-1 rounded-[10px] bg-[#262626] text-[13px]"
                       >
-                        더 쪼개기
+                        쪼개기
                       </button>
                       <button
                         onClick={() => addBranch({ title: n.title, text: n.text }, n.title)}

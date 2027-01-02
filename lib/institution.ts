@@ -6,7 +6,8 @@
 export type SplitRow = { element: string; fact: string; now: string };
 
 // 당연하게 여긴 것 하나와, 그걸 뺐을 때 바뀌는 질문
-export type Assumption = { text: string; question: string };
+// words: 그 질문의 핵심 낱말(작업대에 낱말 블록으로 올라간다)
+export type Assumption = { text: string; question: string; words?: string[] };
 
 // 주제 종류 — "지금 방식"이 무엇인지: 사회 제도 / 다들 믿는 통념 / 늘 해 오던 습관 / 지금 제품의 설계
 export type SplitKind = "제도" | "통념" | "습관" | "설계";
@@ -30,7 +31,11 @@ export type InstitutionResponse = { split?: InstitutionSplit; error?: string };
 export type ThinkNode = { id: string; title: string; text: string; parent: string | null; children?: string[] };
 
 // 조합 블록: 다른 분야 칩에서 가져다 쓴 특성(trait가 null이면 통째로)
-export type Combo = { name: string; trait: string | null; category?: string };
+// off: 작업대에서 눌러 끈 상태(쪼개기에 안 씀)
+export type Combo = { name: string; trait: string | null; category?: string; off?: boolean };
+
+// 주제 낱말 블록. on이 false면 쪼개기에 쓰지 않는다.
+export type WordBlock = { text: string; on: boolean };
 
 // 갈래 하나 = 주제 하나. 뺀 질문마다, [작업대에] 누른 카드마다, 검증의 막힘마다 생긴다.
 export type Branch = {
@@ -38,6 +43,8 @@ export type Branch = {
   name: string;
   // text가 비어 있으면 질문(주제 분해), 있으면 카드·막힘(facet 분해)
   subject: { title: string; text: string };
+  // 주제를 낱말 블록으로(처음부터 나뉘어 올라간다). 예전 저장본엔 없을 수 있다.
+  words?: WordBlock[];
   direction: string;
   // 렌즈(없음 = null) · 실행결과(인사이트 = null). 예전 저장본엔 없을 수 있다.
   lens?: import("./lenses").SelectedLens | null;
@@ -47,6 +54,8 @@ export type Branch = {
   rootIds: string[];
   // 지금 보고 있는 열의 부모 카드(null = 첫 열)
   focus: string | null;
+  // [‹ 위로]로 나온 더 깊은 열들(가까운 것부터). [다음 ›]으로 다시 들어간다.
+  trail?: string[];
   selected: string | null;
   // 사회 1에서 뺀 당연한 것의 번호(그 질문에서 나온 갈래면)
   fromRemoved?: number;
