@@ -273,23 +273,10 @@ export default function FirstPrinciplesThink({
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {typeof branch.fromRemoved === "number" && split.assumptions[branch.fromRemoved] ? (
-            <>
-              <span className="inline-flex max-w-full flex-col rounded-[10px] border border-white bg-[#262626] px-3 py-1">
-                <span className="text-[10px] text-[#a0a0a0]">원주제</span>
-                <span className="text-[14px] font-bold leading-5">{split.question}</span>
-              </span>
-              <span className="inline-flex max-w-full flex-col rounded-[10px] border border-[#3a3a3a] bg-[#1a1a1a] px-2.5 py-1">
-                <span className="text-[10px] text-[#8f8f8f]">뺀 것</span>
-                <span className="text-[13px] text-[#8f8f8f] line-through">{split.assumptions[branch.fromRemoved].text}</span>
-              </span>
-            </>
-          ) : (
-            <span className="inline-flex max-w-full flex-col rounded-[10px] border border-white bg-[#262626] px-3 py-1">
-              <span className="text-[10px] text-[#a0a0a0]">주제</span>
-              <span className="text-[14px] font-bold leading-5">{branch.subject.title}</span>
-            </span>
-          )}
+          <span className="inline-flex max-w-full flex-col rounded-[10px] border border-white bg-[#262626] px-3 py-1">
+            <span className="text-[10px] text-[#a0a0a0]">주제</span>
+            <span className="text-[14px] font-bold leading-5">{branch.subject.title}</span>
+          </span>
           {branch.combos.map((c, i) => (
             <span key={i} className="inline-flex items-center gap-1 rounded-[10px] border border-sky-400/60 bg-sky-400/10 py-1 pl-2.5 pr-1">
               <span className="flex flex-col">
