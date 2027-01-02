@@ -187,7 +187,6 @@ export default function InstitutionBench({
   const split = session?.split;
   const removed = session?.removed ?? [];
   const thought = new Set((session?.think.branches ?? []).map((b) => b.fromRemoved));
-  const kindWord = split?.kind ?? "제도";
 
   return (
     <div
@@ -257,23 +256,23 @@ export default function InstitutionBench({
             </div>
             <div className="flex-1" />
             <button onClick={() => go("split")} className={MAIN_BTN}>
-              기존 {kindWord} 분해하기
+              무엇이 바뀔 수 있는지 보기
             </button>
           </>
         )}
 
         {session && split && session.step === "split" && (
           <>
-            <GreenLine text={split.chain.join(" → ")} action="고리 보기" onAction={() => go("chain")} />
-            <h2 className="text-[17px] font-bold">고리마다 나눠 보면</h2>
+            <GreenLine text={split.chain.join(" → ")} action="흐름 보기" onAction={() => go("chain")} />
+            <h2 className="text-[17px] font-bold">바뀌지 않는 것과 사람이 정한 것</h2>
             <div className="flex flex-col gap-1.5">
               <div className="grid grid-cols-[40px_minmax(0,1fr)_minmax(0,1fr)] gap-1.5 text-[12px] font-bold">
                 <span />
                 <span className="flex items-center gap-1 text-[#f5f5f5]">
                   <LockIcon />
-                  바꿀 수 없는 사실
+                  바뀌지 않는 것
                 </span>
-                <span className="text-[#a3a3a3]">지금 {kindWord} · 사람이 정함</span>
+                <span className="text-[#a3a3a3]">사람이 정한 것</span>
               </div>
               {split.rows.map((r, i) => (
                 <div key={i} className="grid grid-cols-[40px_minmax(0,1fr)_minmax(0,1fr)] items-stretch gap-1.5">
@@ -285,7 +284,7 @@ export default function InstitutionBench({
             </div>
             <div className="flex-1" />
             <button onClick={() => go("remove")} className={MAIN_BTN}>
-              바꿀 수 있는 것 추리기
+              사람이 정한 것만 모아 보기
             </button>
           </>
         )}
@@ -293,13 +292,13 @@ export default function InstitutionBench({
         {session && split && session.step === "remove" && (
           <>
             <GreenLine
-              text={`지금 ${kindWord} ${split.rows.length}개 → 당연한 것 ${split.assumptions.length}개로 추림`}
+              text={`사람이 정한 것 ${split.assumptions.length}개`}
               action="표 보기"
               onAction={() => go("split")}
             />
             <div className="flex items-baseline justify-between">
-              <h2 className="text-[15px] font-bold">당연하게 여긴 것</h2>
-              <span className="text-[12px] text-[#a3a3a3]">여러 개를 빼도 돼요</span>
+              <h2 className="text-[15px] font-bold">사람이 정한 것</h2>
+              <span className="text-[12px] text-[#a3a3a3]">빼 볼 것을 누르세요</span>
             </div>
             <div className="flex flex-col gap-1.5">
               {split.assumptions.map((a, i) =>
@@ -328,27 +327,25 @@ export default function InstitutionBench({
               <div className="flex flex-col gap-2.5 rounded-2xl bg-[#1c1c1c] px-[18px] py-4">
                 <span className="text-[12px] text-[#a3a3a3]">지금 질문</span>
                 <p className="text-[18px] font-bold leading-[1.5]">{split.question}</p>
-                <span className="text-[13px] text-[#a3a3a3]">당연한 것을 빼면 뺀 것마다 질문이 바뀌어요</span>
+                <span className="text-[13px] text-[#a3a3a3]">사람이 정한 것을 빼면 질문이 바뀌어요</span>
               </div>
             ) : (
               <div className="flex flex-col gap-2">
-                <span className="text-[12px] text-[#a7f3d0]">
-                  질문이 바뀌었어요 <span className="text-[#8f8f8f] line-through">{split.question}</span>
-                </span>
                 {removed.map((i) => (
-                  <div key={i} className="flex flex-col gap-1.5 rounded-2xl bg-[#1c1c1c] px-[18px] py-3.5">
-                    <span className="flex items-center justify-between gap-2 text-[12px] text-[#8f8f8f]">
-                      <span className="line-through">{split.assumptions[i]?.text}</span>
+                  <div key={i} className="flex flex-col gap-2.5 rounded-2xl bg-[#1c1c1c] px-[18px] py-4">
+                    <span className="flex items-center justify-between gap-2 text-[12px] text-[#a7f3d0]">
+                      질문이 바뀌었어요
                       {thought.has(i) && <span className="shrink-0 text-[#d4d4d4]">사고함 ✓</span>}
                     </span>
-                    <p className="text-[17px] font-bold leading-[1.5]">{split.assumptions[i]?.question}</p>
+                    <span className="text-[14px] leading-[1.5] text-[#a3a3a3] line-through">{split.question}</span>
+                    <p className="text-[18px] font-bold leading-[1.5]">{split.assumptions[i]?.question}</p>
                   </div>
                 ))}
               </div>
             )}
             <div className="flex-1" />
             <button onClick={startThinking} disabled={removed.length === 0} className={MAIN_BTN}>
-              {removed.length > 1 ? `뺀 질문 ${removed.length}개로 사고 시작` : "이 질문으로 사고 시작"}
+              {removed.length > 1 ? `뺀 질문 ${removed.length}개로 생각하기` : "이 질문으로 생각하기"}
             </button>
           </>
         )}
