@@ -53,6 +53,9 @@ export function toWords(text: string): string[] {
   }
   return out.slice(0, 6);
 }
+// 쪼개기에 쓰는 설정 묶음. 카드를 쪼갠 뒤 이 값이 바뀌었으면 [쪼개기]가 새로 쪼갠다.
+const settingsKey = (b: Branch) =>
+  [b.direction, b.lens?.discipline ?? "-", b.resultType ?? "-", (b.words ?? []).filter((w) => w.on).map((w) => w.text).join(",")].join("|");
 const wordsOf = (b: Branch): WordBlock[] => b.words ?? toWords(b.subject.title).map((text) => ({ text, on: true }));
 
 export type ThinkState = { branches: Branch[]; active: string | null; verify: VerifyState | null };
@@ -188,7 +191,7 @@ export default function FirstPrinciplesThink({
             nodes[id] = { id, title: it.title, text: it.text, parent: parentId };
             return id;
           });
-          if (parentId && nodes[parentId]) nodes[parentId] = { ...nodes[parentId], children: ids };
+          if (parentId && nodes[parentId]) nodes[parentId] = { ...nodes[parentId], children: ids, childKey: settingsKey(b) };
           return { ...cur, nodes, rootIds: parentId ? cur.rootIds : ids, focus: parentId, selected: null, trail: [] };
         });
       } catch (e) {
@@ -256,8 +259,8 @@ export default function FirstPrinciplesThink({
       (next.resultType ?? null) === (branch.resultType ?? null)
     )
       return;
+    // 바로 쪼개지 않는다. 바꾼 값은 다음 [쪼개기]부터 쓴다.
     updateBranch(branch.id, () => next);
-    void loadColumn(next, branch.focus);
   };
 
   // ── 검증 화면 ──
@@ -336,7 +339,11 @@ export default function FirstPrinciplesThink({
       </div>
 
       {/* 블록 작업대 */}
-      <div className="flex flex-col gap-2.5 rounded-2xl border border-white/10 bg-[#181818] p-3">
+      <div
+        className={`flex flex-col gap-2.5 rounded-2xl border bg-[#181818] p-3 transition-colors ${
+          branch.selected ? "border-white/60" : "border-white/10"
+        }`}
+      >
         <div className="flex items-center gap-1.5 overflow-x-auto">
           <span className="mr-0.5 shrink-0 text-[12px] text-[#8f8f8f]">작업대</span>
           {think.branches.map((b, i) => (
@@ -397,11 +404,9 @@ export default function FirstPrinciplesThink({
             + 조합
           </button>
         </div>
-        {/* 설정 줄: 사고방향·렌즈·실행결과. 칩이 없으면 앞 부호가 "-". 카드를 고르면 이 줄이 밝아진다 */}
+        {/* 설정 줄: 사고방향·렌즈·실행결과. 칩이 없으면 앞 부호가 "-". (카드를 고르면 작업대 전체 테두리가 밝아진다) */}
         <div
-          className={`flex flex-wrap items-center gap-1.5 border-t border-white/[0.08] pt-2.5 ${
-            branch.selected ? "rounded-b-lg shadow-[0_0_0_1px_rgba(255,255,255,0.18)]" : ""
-          }`}
+          className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.08] pt-2.5"
         >
           {(
             [
@@ -428,7 +433,7 @@ export default function FirstPrinciplesThink({
         {sel && (
           <div className="flex flex-col gap-2 border-t border-white/[0.08] pt-2.5">
             <span className="text-[12px] text-[#8f8f8f]">
-              {sel === "dir" ? "사고방향" : sel === "lens" ? "렌즈" : "실행결과"} · 고르면 아래가 다시 펼쳐져요
+              {sel === "dir" ? "사고방향" : sel === "lens" ? "렌즈" : "실행결과"} · 고르면 다음 쪼개기부터 적용돼요
             </span>
             <div className="flex flex-wrap gap-1.5">
               {sel === "dir" &&
@@ -513,7 +518,11 @@ export default function FirstPrinciplesThink({
                   <>
                     <div className="flex gap-2 pt-1">
                       <button
-                        onClick={() => (n.children?.length ? updateBranch(branch.id, (b) => ({ ...b, focus: id, selected: null, trail: [] })) : void loadColumn(branch, id))}
+                        onClick={() =>
+                          n.children?.length && n.childKey === settingsKey(branch)
+                            ? updateBranch(branch.id, (b) => ({ ...b, focus: id, selected: null, trail: [] }))
+                            : void loadColumn(branch, id)
+                        }
                         className="h-[38px] flex-1 rounded-[10px] bg-[#262626] text-[13px]"
                       >
                         쪼개기
