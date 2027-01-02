@@ -2,6 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { apiPath } from "@/lib/apiPath";
+import { useIdea } from "../state/IdeaContext";
 import { kBuiltinDirections } from "@/lib/directions";
 import { AUTO_LENS, kBuiltinLenses, type SelectedLens } from "@/lib/lenses";
 import { kBigCategories, type BigCategory } from "@/lib/constants";
@@ -11,6 +12,7 @@ import type { VerifyReport } from "@/lib/verify";
 // 제1원리 홈의 사고 단계.
 // 위: 블록 작업대(갈래 탭 · 주제 블록 · 조합 블록 · 사고방향 블록 · [+ 조합])
 // 아래: facet 트리(한 열이 화면 너비를 채우는 문장 카드)
+// facet 열은 좌우 스와이프로 앞·뒤 열 이동, 오른쪽 위 점으로 위치 표시
 // 카드: [쪼개기] = 같은 갈래 안 깊이 · [작업대에 · 새 갈래] = 그 카드를 주제로 새 갈래 · 증명하기
 // 조합 칩은 아래서 올라오는 시트에서 고르고, 고르면 바로 그 갈래의 결과가 조합으로 다시 펼쳐진다.
 // 검증은 증명 표를 보여 주고, 막힘이 있으면 그 막힘을 주제로 새 갈래를 만들어 다시 사고로 돌아간다.
@@ -101,6 +103,9 @@ export default function FirstPrinciplesThink({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [sel, setSel] = useState<Sel | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const { addMemo } = useIdea();
+  const [memoDone, setMemoDone] = useState<Set<string>>(new Set());
+  const swipe = useRef<{ x: number; y: number } | null>(null);
   const inflight = useRef<Set<string>>(new Set());
 
   const branch = think.branches.find((b) => b.id === think.active) ?? think.branches[0] ?? null;
@@ -277,18 +282,49 @@ export default function FirstPrinciplesThink({
 
   const colKey = `${branch.id}:${branch.focus ?? "root"}`;
   const colIds = branch.focus ? branch.nodes[branch.focus]?.children ?? [] : branch.rootIds;
-  // [다음 ›]: 위로 나오기 전에 보던 더 깊은 열(지금 열의 카드가 부모일 때만)
-  const nextCandidate = branch.trail?.[0];
-  const nextId =
-    nextCandidate && branch.nodes[nextCandidate]?.parent === branch.focus && branch.nodes[nextCandidate]?.children?.length
-      ? nextCandidate
-      : null;
+  // 다음 열: 왼쪽으로 밀면 들어간다(위로 나오기 전에 보던 더 깊은 열, 지금 열의 카드가 부모일 때만)
+  let forward = 0;
+  for (let parent = branch.focus, k = 0; k < (branch.trail ?? []).length; k++) {
+    const id = (branch.trail ?? [])[k];
+    const n = branch.nodes[id];
+    if (!n || n.parent !== parent || !n.children?.length) break;
+    forward++;
+    parent = id;
+  }
+  const nextId = forward ? (branch.trail ?? [])[0] : null;
+  const goUp = () => {
+    if (!branch.focus) return;
+    updateBranch(branch.id, (b) => ({
+      ...b,
+      focus: b.nodes[b.focus ?? ""]?.parent ?? null,
+      selected: b.focus,
+      trail: b.focus ? [b.focus, ...(b.trail ?? [])] : b.trail,
+    }));
+  };
+  // 손가락·마우스를 50px 넘게 옆으로 밀면: 오른쪽 = 앞 열, 왼쪽 = 다음 열
+  const endSwipe = (x: number, y: number) => {
+    const st = swipe.current;
+    swipe.current = null;
+    if (!st) return;
+    const dx = x - st.x;
+    const dy = y - st.y;
+    if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    if (dx > 0) goUp();
+    else goNext();
+  };
+  const goNext = () => {
+    if (!nextId) return;
+    updateBranch(branch.id, (b) => ({ ...b, focus: nextId, selected: null, trail: (b.trail ?? []).slice(1) }));
+  };
   const path: ThinkNode[] = [];
+  // 점 개수 = 지금까지 들어간 깊이 + 앞으로 갈 수 있는 열(아래 path 계산 뒤에 씀)
   for (let id = branch.focus; id; id = branch.nodes[id]?.parent ?? null) {
     const n = branch.nodes[id];
     if (!n) break;
     path.unshift(n);
   }
+  const colIndex = path.length;
+  const colCount = path.length + 1 + forward;
 
   return (
     <>
@@ -418,39 +454,36 @@ export default function FirstPrinciplesThink({
         )}
       </div>
 
-      {/* facet 트리 — 한 열 */}
-      <div className="flex flex-col gap-2">
+      {/* facet 트리 — 한 열. 좌우로 밀어 앞·뒤 열로 이동(버튼 없음), 오른쪽 위 점은 지금 몇 번째 열인지 */}
+      <div
+        className="flex flex-col gap-2"
+        style={{ touchAction: "pan-y" }}
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          swipe.current = { x: t.clientX, y: t.clientY };
+        }}
+        onTouchEnd={(e) => {
+          const t = e.changedTouches[0];
+          endSwipe(t.clientX, t.clientY);
+        }}
+        onMouseDown={(e) => {
+          swipe.current = { x: e.clientX, y: e.clientY };
+        }}
+        onMouseUp={(e) => endSwipe(e.clientX, e.clientY)}
+      >
         <div className="flex items-center gap-2">
-          {branch.focus && (
-            <button
-              onClick={() =>
-                updateBranch(branch.id, (b) => ({
-                  ...b,
-                  focus: b.nodes[b.focus ?? ""]?.parent ?? null,
-                  selected: b.focus,
-                  trail: b.focus ? [b.focus, ...(b.trail ?? [])] : b.trail,
-                }))
-              }
-              className="h-8 shrink-0 rounded-full bg-[#1c1c1c] px-2.5 text-[12px] text-[#c8c8c8]"
-            >
-              ‹ 위로
-            </button>
-          )}
           <span className="min-w-0 flex-1 truncate text-[12px] text-[#8f8f8f]">
             {[branch.combos.length ? `${branch.subject.title} + 조합` : branch.subject.title, ...path.map((p) => p.title)].join(" › ")} ›{" "}
             <span className="text-[#e8e8e8]">
               {dirLabel(branch.direction)} {colIds.length || ""}
             </span>
           </span>
-          {nextId && (
-            <button
-              onClick={() =>
-                updateBranch(branch.id, (b) => ({ ...b, focus: nextId, selected: null, trail: (b.trail ?? []).slice(1) }))
-              }
-              className="h-8 shrink-0 rounded-full bg-[#1c1c1c] px-2.5 text-[12px] text-[#c8c8c8]"
-            >
-              다음 ›
-            </button>
+          {colCount > 1 && (
+            <span className="flex shrink-0 items-center gap-1" aria-label={`${colCount}개 열 중 ${colIndex + 1}번째`}>
+              {Array.from({ length: colCount }, (_, i) => (
+                <span key={i} className={`h-1.5 rounded-full ${i === colIndex ? "w-3.5 bg-[#e8e8e8]" : "w-1.5 bg-[#4a4a4a]"}`} />
+              ))}
+            </span>
           )}
         </div>
         {loading[colKey] && <div className="rounded-2xl bg-[#1a1a1a] px-4 py-5 text-[13px] text-[#8f8f8f]">{loading[colKey]}</div>}
@@ -496,6 +529,16 @@ export default function FirstPrinciplesThink({
                       <button onClick={() => void startVerify(branch, n)} className="h-8 text-[12.5px] text-[#d4d4d4] underline underline-offset-[3px]">
                         증명하기
                       </button>
+                      <button
+                        onClick={() => {
+                          addMemo(`${n.title} — ${n.text}`);
+                          setMemoDone((d) => new Set(d).add(id));
+                        }}
+                        disabled={memoDone.has(id)}
+                        className="h-8 text-[12.5px] text-[#8f8f8f] hover:text-[#d4d4d4] disabled:hover:text-[#8f8f8f]"
+                      >
+                        {memoDone.has(id) ? "메모에 남겼어요" : "이 카드 메모로 남기기"}
+                      </button>
                     </div>
                   </>
                 )}
@@ -534,7 +577,8 @@ function CombineSheet({
   onClose: () => void;
   onPick: (c: Combo) => void;
 }) {
-  const [tab, setTab] = useState<"similar" | "search" | "branch">("similar");
+  const [tab, setTab] = useState<"similar" | "search" | "branch" | "memo">("similar");
+  const { memos } = useIdea();
   const [recs, setRecs] = useState<Record<string, ChipRec[]> | null>(null);
   const [cat, setCat] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -640,6 +684,7 @@ function CombineSheet({
               ["similar", "유사칩"],
               ["search", "검색"],
               ["branch", "다른 갈래"],
+              ["memo", "내 메모"],
             ] as const
           ).map(([k, label]) => (
             <button key={k} onClick={() => setTab(k)} className={`pb-2 ${tab === k ? "border-b-2 border-white font-bold text-white" : "text-[#8f8f8f]"}`}>
@@ -685,6 +730,12 @@ function CombineSheet({
               {(found ?? []).map((c) => chipRow(c, ""))}
             </>
           )}
+          {tab === "memo" &&
+            (memos.length ? (
+              memos.slice(0, 30).map((m) => chipRow(m.text.length > 24 ? `${m.text.slice(0, 24)}…` : m.text, "", "내 메모"))
+            ) : (
+              <span className="text-[13px] text-[#8f8f8f]">아직 메모가 없어요. 카드의 “이 카드 메모로 남기기”로 남길 수 있어요.</span>
+            ))}
           {tab === "branch" &&
             (others.length ? (
               others.map((b) => chipRow(b.subject.title, b.subject.text.slice(0, 30)))
