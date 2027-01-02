@@ -332,7 +332,7 @@ export default function FirstPrinciplesThink({
   return (
     <>
       <div className={GREEN_BOX}>
-        <span className="min-w-0 text-[14px] leading-5 text-[#d4d4d4]">{headerText}</span>
+        <span className="min-w-0 flex-1 truncate text-[14px] leading-5 text-[#d4d4d4]">{headerText}</span>
         <button onClick={onBack} className="h-11 shrink-0 px-1 text-[13px] text-[#a7f3d0] hover:text-[#d1fae5]">
           다시 고르기
         </button>
@@ -780,7 +780,7 @@ function VerifyView({
   return (
     <>
       <div className={GREEN_BOX}>
-        <span className="min-w-0 truncate text-[14px] leading-5 text-[#d4d4d4]">
+        <span className="min-w-0 flex-1 truncate text-[14px] leading-5 text-[#d4d4d4]">
           {branchName} · {verify.title}
         </span>
         <button onClick={onBack} className="h-11 shrink-0 px-1 text-[13px] text-[#a7f3d0] hover:text-[#d1fae5]">

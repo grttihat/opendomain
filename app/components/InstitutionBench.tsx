@@ -44,7 +44,7 @@ function loadSession(): Session | null {
 function GreenLine({ text, action, onAction, strike = false }: { text: string; action: string; onAction: () => void; strike?: boolean }) {
   return (
     <div className="flex min-h-[46px] items-center justify-between gap-2 rounded-xl border border-[#a7f3d0] bg-[#1f2a25] px-3.5">
-      <span className={`min-w-0 text-[14px] leading-5 text-[#d4d4d4] ${strike ? "line-through" : ""}`}>{text}</span>
+      <span className={`min-w-0 flex-1 truncate text-[14px] leading-5 text-[#d4d4d4] ${strike ? "line-through" : ""}`}>{text}</span>
       <button onClick={onAction} className="h-11 shrink-0 px-1 text-[13px] text-[#a7f3d0] hover:text-[#d1fae5]">
         {action}
       </button>
@@ -308,7 +308,7 @@ export default function InstitutionBench({
             ) : (
               <div className="flex flex-col gap-2">
                 <span className="text-[12px] text-[#a7f3d0]">
-                  질문이 {removed.length}개로 바뀌었어요 <span className="text-[#8f8f8f] line-through">{split.question}</span>
+                  질문이 바뀌었어요 <span className="text-[#8f8f8f] line-through">{split.question}</span>
                 </span>
                 {removed.map((i) => (
                   <div key={i} className="flex flex-col gap-1.5 rounded-2xl bg-[#1c1c1c] px-[18px] py-3.5">
